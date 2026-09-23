@@ -1,17 +1,23 @@
-'use client';
-
-import { useState } from 'react';
-import { motion } from 'framer-motion';
+import * as motion from 'framer-motion/client';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { User, FileText, Clock, ExternalLink, Sparkles } from 'lucide-react';
+import { Card, CardContent } from '@/components/ui/card';
+import { User, FileText, Clock, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
+import { createClient, getProfile } from '@/lib/supabase/server';
 
+export default async function ProfilePage() {
+    const profile = await getProfile();
 
-export default function ProfilePage() {
-    // TODO(supabase): load profile from Supabase auth session
-    const [projects] = useState<any[]>([]);
-    const [loading] = useState(false);
+    // RLS limits papers to the signed-in user, so no user_id filter here.
+    const supabase = await createClient();
+    const { data: projects } = await supabase
+        .from('papers')
+        .select('id, title, domain, status, updated_at')
+        .order('updated_at', { ascending: false })
+        .limit(5);
+    const papers = projects ?? [];
+
+    const affiliation = [profile?.department, profile?.institution].filter(Boolean).join(' · ');
 
     return (
         <div className="min-h-screen pt-32 pb-20 px-6 max-w-7xl mx-auto">
@@ -28,21 +34,27 @@ export default function ProfilePage() {
                         <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-purple-500/10 pointer-events-none" />
                         <CardContent className="p-8 flex flex-col items-center text-center relative z-10">
                             <div className="w-24 h-24 rounded-full bg-gradient-to-tr from-indigo-500 to-pink-500 p-1 mb-4 shadow-xl">
-                                <div className="w-full h-full rounded-full bg-black flex items-center justify-center">
-                                    <User className="w-10 h-10 text-white" />
+                                <div className="w-full h-full rounded-full bg-black flex items-center justify-center overflow-hidden">
+                                    {profile?.avatar_url ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={profile.avatar_url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                                    ) : (
+                                        <User className="w-10 h-10 text-white" />
+                                    )}
                                 </div>
                             </div>
-                            <h2 className="text-2xl font-bold text-white mb-1">Research Scholar</h2>
-                            <p className="text-gray-400 text-sm mb-6">Not signed in</p>
+                            <h2 className="text-2xl font-bold text-white mb-1">{profile?.full_name || 'Research Scholar'}</h2>
+                            <p className="text-gray-400 text-sm">{profile?.email}</p>
+                            <p className="text-gray-500 text-xs mb-6 mt-1">{affiliation || 'No institution set'}</p>
 
                             <div className="w-full grid grid-cols-2 gap-4 text-left">
                                 <div className="p-3 rounded-lg bg-black/20 border border-white/5">
                                     <p className="text-xs text-gray-500 mb-1">Projects</p>
-                                    <p className="text-xl font-bold text-white">{projects.length}</p>
+                                    <p className="text-xl font-bold text-white">{papers.length}</p>
                                 </div>
                                 <div className="p-3 rounded-lg bg-black/20 border border-white/5">
                                     <p className="text-xs text-gray-500 mb-1">Plan</p>
-                                    <p className="text-xl font-bold text-nebula-400">Pro</p>
+                                    <p className="text-xl font-bold text-nebula-400 capitalize">{profile?.subscription_tier ?? 'free'}</p>
                                 </div>
                             </div>
                         </CardContent>
@@ -62,7 +74,7 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="space-y-4">
-                        {projects.map((project, i) => (
+                        {papers.map((project, i) => (
                             <motion.div
                                 key={project.id}
                                 initial={{ opacity: 0, x: 20 }}
@@ -80,7 +92,7 @@ export default function ProfilePage() {
                                                 <div className="flex items-center gap-2 text-xs text-gray-500 mt-1">
                                                     <span>{project.domain || "Research"}</span>
                                                     <span>•</span>
-                                                    <span>Edited {project.updated_at || new Date().toLocaleDateString()}</span>
+                                                    <span>Edited {new Date(project.updated_at).toLocaleDateString()}</span>
                                                 </div>
                                             </div>
                                         </div>
@@ -92,7 +104,7 @@ export default function ProfilePage() {
                             </motion.div>
                         ))}
 
-                        {projects.length === 0 && !loading && (
+                        {papers.length === 0 && (
                             <div className="text-center py-12 border border-dashed border-white/10 rounded-xl">
                                 <p className="text-gray-500 mb-4">No recent projects found.</p>
                                 <Link href="/studio/setup"><Button>Start New Project</Button></Link>

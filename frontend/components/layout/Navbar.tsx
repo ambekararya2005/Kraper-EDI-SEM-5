@@ -6,10 +6,16 @@ import { motion } from 'framer-motion';
 import { Sparkles, LayoutDashboard, Home, Users, Menu, X, Lightbulb, DollarSign, Info } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { useAuth } from '@/lib/auth/AuthProvider';
+import { signOut } from '@/lib/auth/actions';
 
 export default function Navbar() {
     const pathname = usePathname();
     const [isOpen, setIsOpen] = useState(false);
+    const { user } = useAuth();
+
+    const avatarUrl: string | undefined = user?.user_metadata?.avatar_url;
+    const displayName: string = user?.user_metadata?.full_name || user?.email || '';
 
     const links = [
         { href: '/', label: 'Home', icon: Home },
@@ -59,11 +65,34 @@ export default function Navbar() {
 
                 {/* User Profile / Login */}
                 <div className="hidden md:flex items-center gap-4 ml-4 pl-4 border-l border-white/10">
-                    <Link href="/login">
-                        <Button size="sm" className="rounded-full px-4 h-8 text-xs font-semibold bg-white text-black hover:bg-gray-200">
-                            Login
-                        </Button>
-                    </Link>
+                    {user ? (
+                        <>
+                            <Link href="/profile" className="flex items-center gap-2 group" title={user.email ?? undefined}>
+                                {avatarUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img src={avatarUrl} alt="" referrerPolicy="no-referrer" className="w-8 h-8 rounded-full border border-hydra-lavender/30" />
+                                ) : (
+                                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-hydra-purple to-hydra-lavender flex items-center justify-center text-hydra-bg font-bold text-sm">
+                                        {displayName.charAt(0).toUpperCase()}
+                                    </div>
+                                )}
+                                <span className="text-xs font-semibold text-gray-300 group-hover:text-white max-w-[120px] truncate">
+                                    {displayName}
+                                </span>
+                            </Link>
+                            <form action={signOut}>
+                                <Button type="submit" size="sm" variant="ghost" className="rounded-full px-3 h-8 text-xs text-gray-400 hover:text-white">
+                                    Sign out
+                                </Button>
+                            </form>
+                        </>
+                    ) : (
+                        <Link href="/login">
+                            <Button size="sm" className="rounded-full px-4 h-8 text-xs font-semibold bg-white text-black hover:bg-gray-200">
+                                Login
+                            </Button>
+                        </Link>
+                    )}
                 </div>
 
                 {/* Mobile Menu Toggle */}
@@ -97,9 +126,30 @@ export default function Navbar() {
                                 </Link>
                             )
                         })}
-                        <Link href="/login" onClick={() => setIsOpen(false)} className="w-full">
-                            <Button className="w-full bg-white text-black">Login</Button>
-                        </Link>
+                        {user ? (
+                            <>
+                                <Link
+                                    href="/profile"
+                                    onClick={() => setIsOpen(false)}
+                                    className="px-4 py-3 rounded-xl hover:bg-white/5 flex items-center gap-3 text-gray-300 hover:text-white transition-colors"
+                                >
+                                    {avatarUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={avatarUrl} alt="" referrerPolicy="no-referrer" className="w-5 h-5 rounded-full" />
+                                    ) : (
+                                        <div className="w-5 h-5 rounded-full bg-gradient-to-br from-hydra-purple to-hydra-lavender" />
+                                    )}
+                                    <span className="truncate">{displayName}</span>
+                                </Link>
+                                <form action={signOut} className="w-full">
+                                    <Button type="submit" className="w-full bg-white text-black">Sign out</Button>
+                                </form>
+                            </>
+                        ) : (
+                            <Link href="/login" onClick={() => setIsOpen(false)} className="w-full">
+                                <Button className="w-full bg-white text-black">Login</Button>
+                            </Link>
+                        )}
                     </div>
                 </motion.div>
             )}

@@ -13,19 +13,25 @@ export const metadata: Metadata = {
 };
 
 import Navbar from "@/components/layout/Navbar";
+import { getUser } from "@/lib/supabase/server";
+import { AuthProvider } from "@/lib/auth/AuthProvider";
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const user = await getUser();
+
   return (
     <html lang="en" className="dark">
       <body className={`${montserrat.variable} font-sans antialiased bg-hydra-bg text-white selection:bg-hydra-lavender selection:text-hydra-bg`}>
-        <Navbar />
-        <div className="pt-24 min-h-screen">
-          {children}
-        </div>
+        <AuthProvider initialUser={user}>
+          <Navbar />
+          <div className="pt-24 min-h-screen">
+            {children}
+          </div>
+        </AuthProvider>
       </body>
     </html>
   );

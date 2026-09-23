@@ -82,7 +82,7 @@ export default function QuestionnaireSetup() {
                         </div>
                         <div className="hidden sm:flex items-center gap-2 text-xs text-dust/50 border border-white/5 px-3 py-1 rounded-full">
                             <Sparkles className="w-3 h-3 text-yellow-500" />
-                            <span>Auto-saving to Neural Cloud</span>
+                            <span>Draft saved on this device</span>
                         </div>
                     </div>
                 </div>

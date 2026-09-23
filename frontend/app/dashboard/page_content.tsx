@@ -5,12 +5,29 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { FileText, Lock, Clock, ArrowRight, Plus, Terminal, Settings, User } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { createClient } from '@/lib/supabase/client';
+
+type RecentPaper = { id: string; title: string; domain: string | null; status: string; updated_at: string };
 
 export default function DashboardPage() {
-    // TODO(supabase): fetch this user's recent projects
-    const [recentProject] = useState<any>(null);
-    const [loading] = useState(false);
+    const [papers, setPapers] = useState<RecentPaper[]>([]);
+    const [loading, setLoading] = useState(true);
+    const recentProject = papers[0] ?? null;
+
+    useEffect(() => {
+        const supabase = createClient();
+        // RLS already restricts rows to the current user — no user_id filter.
+        supabase
+            .from('papers')
+            .select('id, title, domain, status, updated_at')
+            .order('updated_at', { ascending: false })
+            .limit(5)
+            .then(({ data }) => {
+                setPapers(data ?? []);
+                setLoading(false);
+            });
+    }, []);
 
     return (
         <div className="min-h-screen bg-void text-starlight selection:bg-nebula-500/30">
