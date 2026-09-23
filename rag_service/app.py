@@ -4,47 +4,51 @@ Flask API for Python RAG Service
 Exposes endpoints for:
 - Health check
 - Full Paper Generation
+- Conference search
+- Project recommendations (blueprint in recommendations_api.py)
 
-This service is called by the Node.js Express server.
+Called directly by the Next.js frontend.
 """
 
-import os
+import logging
+import sys
+
+from config.log import configure_logging
+
+# Logging must be configured before settings load, so a config error is printed
+# through the same stdout handler Render captures.
+configure_logging()
+
 from flask import Flask, request, jsonify
-from flask_cors import CORS, cross_origin
-from dotenv import load_dotenv
+from flask_cors import CORS
 
+from config.settings import settings
+from core.conference_scraper import ConferenceScraper
 from core.rag_pipeline import get_rag_pipeline
+from recommendations_api import recommendations_bp
 
-# Load environment variables
-load_dotenv()
+logger = logging.getLogger("app")
 
 # Initialize Flask app
 app = Flask(__name__)
-# Allow all origins, all methods, all headers, with credentials
-CORS(app, resources={r"/*": {"origins": "*"}}, supports_credentials=True)
+CORS(app, resources={r"/*": {"origins": settings.CORS_ALLOWED_ORIGINS}}, supports_credentials=True)
+app.register_blueprint(recommendations_bp)
 
-# Configuration
-FLASK_HOST = os.getenv('FLASK_HOST', '0.0.0.0')
-FLASK_PORT = int(os.getenv('FLASK_PORT', 5002))
-FLASK_ENV = os.getenv('FLASK_ENV', 'development')
+logger.info("Python RAG service initialization (env=%s)", settings.FLASK_ENV)
+logger.info("CORS allowed origins: %s", ", ".join(settings.CORS_ALLOWED_ORIGINS))
 
 # Initialize RAG pipeline
-print("\n" + "="*60)
-print("PYTHON RAG SERVICE INITIALIZATION")
-print("="*60)
-
 try:
     rag_pipeline = get_rag_pipeline()
-    print("✓ RAG pipeline initialized successfully")
-except Exception as e:
-    print(f"❌ Failed to initialize RAG pipeline: {e}")
-    exit(1)
+except Exception:
+    logger.exception("Failed to initialize RAG pipeline")
+    sys.exit(1)
 
-print("="*60 + "\n")
+# Initialize Scraper
+scraper = ConferenceScraper()
 
 
-@app.route('/health', methods=['GET', 'OPTIONS'])
-@cross_origin()
+@app.route('/health', methods=['GET'])
 def health_check():
     return jsonify({
         'status': 'healthy',
@@ -59,45 +63,36 @@ def root():
     return jsonify({'status': 'running', 'message': 'Kraper RAG Service'}), 200
 
 
-@app.route('/generate', methods=['POST', 'OPTIONS'])
-@cross_origin()
+@app.route('/generate', methods=['POST'])
 def generate_paper():
     """
     Generate FULL research paper endpoint
     """
     try:
         questionnaire = request.get_json()
-        
+
         if not questionnaire or 'domain' not in questionnaire:
             return jsonify({
                 'error': 'InvalidRequest',
                 'message': 'Missing domain or questionnaire data'
             }), 400
-        
-        print(f"\n📥 Received PAPER generation request for: {questionnaire.get('research_topic')}")
-        
+
+        logger.info("Received paper generation request for: %s", questionnaire.get('research_topic'))
+
         # Run RAG pipeline for full paper
         result = rag_pipeline.generate_full_paper(questionnaire)
-        
+
         return jsonify(result), 200
-        
+
     except Exception as e:
-        print(f"❌ Error in /generate: {str(e)}")
+        logger.exception("Error in /generate: %s", e)
         return jsonify({
             'error': 'GenerationError',
             'message': str(e)
         }), 500
 
 
-
-
-from core.conference_scraper import ConferenceScraper
-
-# Initialize Scraper
-scraper = ConferenceScraper()
-
-@app.route('/conferences', methods=['POST', 'OPTIONS'])
-@cross_origin()
+@app.route('/conferences', methods=['POST'])
 def get_conferences():
     """
     Get conferences for a domain
@@ -106,17 +101,17 @@ def get_conferences():
     try:
         data = request.get_json()
         domain = data.get('domain', 'General')
-        
+
         # Scrape
         results = scraper.get_conferences(domain)
-        
+
         return jsonify({
             "status": "success",
             "count": len(results),
             "data": results
         }), 200
     except Exception as e:
-        print(f"❌ Error in /conferences: {e}")
+        logger.exception("Error in /conferences: %s", e)
         return jsonify({
             "status": "error",
             "message": str(e)
@@ -125,7 +120,7 @@ def get_conferences():
 
 if __name__ == '__main__':
     app.run(
-        host=FLASK_HOST,
-        port=FLASK_PORT,
-        debug=(FLASK_ENV == 'development')
+        host=settings.FLASK_HOST,
+        port=settings.FLASK_PORT,
+        debug=(settings.FLASK_ENV == 'development')
     )

@@ -11,15 +11,20 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
       - key: FLASK_ENV
         value: production
-      - key: FLASK_HOST
-        value: 0.0.0.0
       - key: LLM_PROVIDER
-        value: groq
+        value: fastrouter
       - key: MODEL_NAME
-        value: llama3-8b-8192
-      - key: GROQ_API_KEY
-        sync: false  # Set this manually in Render dashboard
-      - key: PYTHON_VERSION
-        value: 3.11.0
+        value: meta-llama/llama-3.1-8b-instant
+      # Secrets and per-environment values: set these in the Render dashboard.
+      - key: FASTROUTER_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false  # e.g. https://your-frontend-domain

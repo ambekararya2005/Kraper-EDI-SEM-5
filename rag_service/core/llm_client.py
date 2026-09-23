@@ -1,116 +1,50 @@
 """
-Cloud LLM Client Abstraction
+Cloud LLM Client
 
-Provides a unified interface for different cloud LLM providers.
-Supports: Groq, Together AI, Fireworks AI, and OpenAI.
-
-All providers use OpenAI-compatible API format for LLaMA 3.
+Thin wrapper over the OpenAI-compatible chat API. Provider, base URL, key and
+model all come from config.settings, so every caller talks to the same endpoint.
 """
 
-import os
+import logging
+
 from openai import OpenAI
+
+from config.settings import settings
+
+logger = logging.getLogger(__name__)
+
 
 class CloudLLMClient:
     """
-    Abstraction layer for cloud LLM APIs
-    
-    This class handles API key management and provides a consistent
-    interface regardless of the provider.
+    Abstraction layer for the configured LLM provider (FastRouter by default).
     """
-    
-    def __init__(self, provider=None):
-        """
-        Initialize the LLM client
-        
-        Args:
-            provider (str): One of 'groq', 'together', 'fireworks', 'openai'
-        """
-        self.provider = provider or os.getenv('LLM_PROVIDER', 'groq')
-        self.client = self._initialize_client()
-        self.model_name = self._get_model_name()
-        
-        print(f"🤖 LLM Client initialized: {self.provider} ({self.model_name})")
-    
-    def _initialize_client(self):
-        """
-        Initialize the OpenAI-compatible client based on provider
-        """
-        provider_configs = {
-            'groq': {
-                'api_key': os.getenv('GROQ_API_KEY'),
-                'base_url': 'https://api.groq.com/openai/v1'
-            },
-            'together': {
-                'api_key': os.getenv('TOGETHER_API_KEY'),
-                'base_url': 'https://api.together.xyz/v1'
-            },
-            'fireworks': {
-                'api_key': os.getenv('FIREWORKS_API_KEY'),
-                'base_url': 'https://api.fireworks.ai/inference/v1'
-            },
-            'openai': {
-                'api_key': os.getenv('OPENAI_API_KEY'),
-                'base_url': None  # Uses default OpenAI endpoint
-            },
-            'fastrouter': {
-                'api_key': os.getenv('FASTROUTER_API_KEY'),
-                'base_url': 'https://go.fastrouter.ai/api/v1'
-            }
-        }
-        
-        if self.provider not in provider_configs:
-            raise ValueError(f"Unsupported provider: {self.provider}")
-        
-        config = provider_configs[self.provider]
-        
-        if not config['api_key']:
-            raise ValueError(f"API key not found for {self.provider}. Set {self.provider.upper()}_API_KEY in .env")
-        
-        # Initialize OpenAI client with provider-specific config
-        if config['base_url']:
-            return OpenAI(api_key=config['api_key'], base_url=config['base_url'])
-        else:
-            return OpenAI(api_key=config['api_key'])
-    
-    def _get_model_name(self):
-        """
-        Get the model identifier for the provider
-        """
-        # Allow override from env variable
-        custom_model = os.getenv('MODEL_NAME')
-        if custom_model:
-            return custom_model
-        
-        # Default models for each provider (LLaMA 3 8B)
-        default_models = {
-            'groq': 'llama-3.1-8b-instant',
-            'together': 'meta-llama/Llama-3-8b-chat-hf',
-            'fireworks': 'accounts/fireworks/models/llama-v3-8b-instruct',
-            'openai': 'gpt-3.5-turbo',
-            'fastrouter': 'meta-llama/llama-3.1-8b-instant'
-        }
-        
-        return default_models.get(self.provider, 'llama3-8b-8192')
-    
+
+    def __init__(self):
+        self.provider = settings.LLM_PROVIDER
+        self.model_name = settings.MODEL_NAME
+        self.client = OpenAI(api_key=settings.llm_api_key, base_url=settings.llm_base_url)
+
+        logger.info("LLM client initialized: %s (%s) at %s", self.provider, self.model_name, settings.llm_base_url)
+
     def generate(self, system_prompt, user_prompt, max_tokens=1000, temperature=0.3):
         """
         Generate text using the configured LLM
-        
+
         Args:
             system_prompt (str): System message for conditioning
             user_prompt (str): The actual generation prompt
             max_tokens (int): Maximum tokens to generate
             temperature (float): Sampling temperature (0.0 = deterministic)
-        
+
         Returns:
             str: Generated text
         """
         try:
-            print(f"🔄 Calling {self.provider} API...")
-            print(f"   Model: {self.model_name}")
-            print(f"   Max tokens: {max_tokens}")
-            print(f"   Temperature: {temperature}")
-            
+            logger.info(
+                "Calling %s: model=%s max_tokens=%s temperature=%s",
+                self.provider, self.model_name, max_tokens, temperature,
+            )
+
             response = self.client.chat.completions.create(
                 model=self.model_name,
                 messages=[
@@ -123,21 +57,23 @@ class CloudLLMClient:
                 frequency_penalty=0.0,
                 presence_penalty=0.0
             )
-            
+
             generated_text = response.choices[0].message.content
-            
-            # Log usage statistics if available
-            if hasattr(response, 'usage'):
-                print(f"✓ Tokens used: {response.usage.total_tokens}")
-                print(f"   - Prompt: {response.usage.prompt_tokens}")
-                print(f"   - Completion: {response.usage.completion_tokens}")
-            
+
+            if getattr(response, 'usage', None):
+                logger.info(
+                    "Tokens used: total=%s prompt=%s completion=%s",
+                    response.usage.total_tokens,
+                    response.usage.prompt_tokens,
+                    response.usage.completion_tokens,
+                )
+
             return generated_text
-            
+
         except Exception as e:
-            print(f"❌ LLM API Error: {str(e)}")
+            logger.error("LLM API error from %s: %s", self.provider, e)
             raise Exception(f"Failed to generate text from {self.provider}: {str(e)}")
-    
+
     def get_provider_info(self):
         """
         Returns information about the current configuration
@@ -145,7 +81,7 @@ class CloudLLMClient:
         return {
             'provider': self.provider,
             'model': self.model_name,
-            'base_url': getattr(self.client, 'base_url', 'default')
+            'base_url': settings.llm_base_url
         }
 
 

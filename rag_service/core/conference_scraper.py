@@ -5,8 +5,12 @@ from datetime import datetime
 import re
 import random
 import time
-import os
+import logging
 import json
+
+from config.settings import settings
+
+logger = logging.getLogger(__name__)
 
 class ConferenceScraper:
     """
@@ -25,34 +29,34 @@ class ConferenceScraper:
             year = datetime.now().year
 
         query = domain
-        print(f"🔎 Scraping conferences for: {query}")
+        logger.info(f"Scraping conferences for: {query}")
         
         all_events = []
         
         # 1. WikiCFP Scrape
         try:
             for page in range(1, 4):
-                print(f"  - Fetching page {page}...")
+                logger.info(f"Fetching page {page}...")
                 events = self._scrape_page(query, page)
                 if not events: break
                 all_events.extend(events)
                 time.sleep(0.5)
 
             if not all_events:
-                print("⚠️ No direct results. Checking Categories...")
+                logger.warning("No direct results. Checking Categories...")
                 # Note: `soup` is not available here unless we save it from _scrape_page.
                 # Simplified: Just skip category fallback if direct search fails, 
                 # relying on OpenAlex/LLM instead.
                 pass 
         except Exception as e:
-            print(f"⚠️ WikiCFP Scrape Error: {e}")
+            logger.warning(f"WikiCFP Scrape Error: {e}")
 
         # 2. OpenAlex Scrape
         try:
-            print("🌍 Querying OpenAlex for Venues...")
+            logger.info("Querying OpenAlex for Venues...")
             openalex_events = self._scrape_openalex(domain)
             if openalex_events:
-                print(f"✓ OpenAlex found {len(openalex_events)} venues. Estimating dates via LLM...")
+                logger.info(f"OpenAlex found {len(openalex_events)} venues. Estimating dates via LLM...")
                 openalex_events = self._enrich_with_llm(openalex_events, domain, mode="dates")
                 
                 existing_names = {e['name'].lower() for e in all_events}
@@ -60,11 +64,11 @@ class ConferenceScraper:
                      if oe['name'].lower() not in existing_names:
                          all_events.append(oe)
         except Exception as e:
-            print(f"⚠️ OpenAlex Failed: {e}")
+            logger.warning(f"OpenAlex Failed: {e}")
 
         # 3. LLM Generation Fallback
         if len(all_events) < 5:
-            print(f"⚠️ Result count low ({len(all_events)}). Activating Generative AI & Fallbacks...")
+            logger.warning(f"Result count low ({len(all_events)}). Activating Generative AI & Fallbacks...")
             try:
                 llm_events = self._generate_conferences_via_llm(domain)
                 existing_acronyms = {e['acronym'].lower() for e in all_events}
@@ -78,11 +82,11 @@ class ConferenceScraper:
                      all_events.extend(fallback_events)
                      
             except Exception as e:
-                 print(f"⚠️ Generative Fallback Failed: {e}")
+                 logger.warning(f"Generative Fallback Failed: {e}")
                  # Emergency fallback
                  all_events.extend(self._get_fallback_conferences(domain))
 
-        print(f"✓ Found {len(all_events)} total conferences via Multi-Source.")
+        logger.info(f"Found {len(all_events)} total conferences via Multi-Source.")
         
         # Final Enrichment
         events_to_enrich = [e for e in all_events if e.get('impact_factor') is None]
@@ -131,7 +135,7 @@ class ConferenceScraper:
                     })
                 return results
         except Exception as e:
-            print(f"OpenAlex Error: {e}")
+            logger.warning(f"OpenAlex Error: {e}")
         return []
 
 
@@ -143,7 +147,7 @@ class ConferenceScraper:
         Asks Llama-3 to generate a list of real/plausible conferences for the domain.
         Used when direct scraping fails.
         """
-        api_key = os.getenv("FASTROUTER_API_KEY")
+        api_key = settings.llm_api_key
         if not api_key: return []
         
         current_year = datetime.now().year
@@ -175,7 +179,7 @@ class ConferenceScraper:
 
         try:
             payload = {
-                "model": "meta-llama/llama-3-8b-instruct",
+                "model": settings.MODEL_NAME,
                 "messages": [
                     {"role": "system", "content": "You are a valid JSON generator. Do not output markdown fences or text. Just JSON."},
                     {"role": "user", "content": prompt}
@@ -184,11 +188,10 @@ class ConferenceScraper:
             }
             
             response = requests.post(
-                "https://fastrouter.302.ai/v1/chat/completions",
+                f"{settings.llm_base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=payload,
-                timeout=20,
-                verify=False  # Bypass SSL verify for Render
+                timeout=20
             )
 
             if response.status_code == 200:
@@ -214,7 +217,7 @@ class ConferenceScraper:
                     return data
             return []
         except Exception as e:
-            print(f"❌ LLM Generation Error: {e}")
+            logger.error(f"LLM Generation Error: {e}")
             return []
 
 
@@ -292,7 +295,7 @@ class ConferenceScraper:
             return events
 
         except Exception as e:
-            print(f"❌ Scraping Error for {url}: {e}")
+            logger.error(f"Scraping Error for {url}: {e}")
             return []
 
 
@@ -302,7 +305,7 @@ class ConferenceScraper:
         mode="metadata": Guesses impact factor and index.
         mode="dates": Guesses 2025/2026 dates and location (for OpenAlex results).
         """
-        api_key = os.getenv("FASTROUTER_API_KEY")
+        api_key = settings.llm_api_key
         if not api_key:
             return events
 
@@ -340,7 +343,7 @@ class ConferenceScraper:
 
         try:
             payload = {
-                "model": "meta-llama/llama-3-8b-instruct",
+                "model": settings.MODEL_NAME,
                 "messages": [
                     {"role": "system", "content": system_msg},
                     {"role": "user", "content": prompt}
@@ -349,11 +352,10 @@ class ConferenceScraper:
             }
             
             response = requests.post(
-                "https://fastrouter.302.ai/v1/chat/completions",
+                f"{settings.llm_base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=payload,
-                timeout=25,
-                verify=False # Bypass SSL verify for Render
+                timeout=25
             )
             
             if response.status_code == 200:
@@ -393,7 +395,7 @@ class ConferenceScraper:
                                 if 'index' not in e: e['index'] = 'Scopus'
                                 
         except Exception as e:
-            print(f"⚠️ LLM Enrichment ({mode}) Failed: {e}")
+            logger.warning(f"LLM Enrichment ({mode}) Failed: {e}")
         
         return events
 
@@ -402,8 +404,7 @@ class ConferenceScraper:
         """
         Hardcoded high-quality fallbacks if scraping fails.
         """
-        print("⚠️ Using Fallback Conference List")
-        print("⚠️ Using Fallback Conference List")
+        logger.warning("Using Fallback Conference List")
         return [
             {
                 "id": "conf_cvpr_2026",
@@ -465,4 +466,6 @@ class ConferenceScraper:
 # Simple Test
 if __name__ == "__main__":
     scraper = ConferenceScraper()
-    print(scraper.get_conferences("Artificial Intelligence"))
+    from config.log import configure_logging
+    configure_logging()
+    logger.info("%s", scraper.get_conferences("Artificial Intelligence"))

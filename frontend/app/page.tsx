@@ -24,7 +24,7 @@ export default function Home() {
         >
           <span className="glass-panel px-4 py-1.5 rounded-full text-xs font-medium text-hydra-lavender flex items-center gap-2 border border-hydra-purple/20 shadow-lg shadow-hydra-purple/10">
             <Sparkles className="w-3 h-3 fill-current" />
-            AI-Powered Research Assistant v2.0
+            AI-Powered Research Assistant For Students and PHD Scholars
           </span>
         </motion.div>
 
@@ -46,7 +46,7 @@ export default function Home() {
           transition={{ duration: 0.8, delay: 0.2 }}
           className="max-w-2xl text-lg md:text-xl text-gray-300 mb-12 leading-relaxed"
         >
-          Transform scattered ideas into IEEE-standard research papers in seconds.
+          Transform scattered ideas into IEEE-standard research papers in minutes.
           <br className="hidden md:block" />
           The future of academic writing is here.
         </motion.p>
