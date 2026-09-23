@@ -7,13 +7,24 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { motion } from 'framer-motion';
 import { FileText, ArrowRight, Loader2, Github } from 'lucide-react';
 import Link from 'next/link';
+import { supabase } from '@/lib/supabase/client';
 
 export default function LoginPage() {
-    const [isLoading] = useState(false);
-    const [error] = useState<string | null>(null);
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
-    const handleGoogleLogin = () => {
-        // TODO(supabase): wire Supabase auth sign-in
+    const handleGoogleLogin = async () => {
+        setIsLoading(true);
+        setError(null);
+        const { error } = await supabase.auth.signInWithOAuth({
+            provider: 'google',
+            options: { redirectTo: `${window.location.origin}/auth/callback` },
+        });
+        // On success the browser navigates to Google, so we only land here on failure.
+        if (error) {
+            setError(error.message);
+            setIsLoading(false);
+        }
     };
 
     return (
