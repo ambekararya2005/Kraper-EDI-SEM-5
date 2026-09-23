@@ -24,6 +24,7 @@ from flask_cors import CORS
 
 from config.settings import settings
 from core.conference_scraper import ConferenceScraper
+from core.input_expansion import expand_questionnaire, is_new_format, merge_for_generation
 from core.rag_pipeline import get_rag_pipeline
 from recommendations_api import recommendations_bp
 
@@ -63,10 +64,34 @@ def root():
     return jsonify({'status': 'running', 'message': 'Kraper RAG Service'}), 200
 
 
+@app.route('/expand', methods=['POST'])
+def expand():
+    """
+    Expand the 3-step questionnaire into the structured fields the section
+    prompts use, so the user can review/edit them before generating.
+    Returns: { fields: {...}, removed: [{field, sentence, unsupported}] }
+    """
+    try:
+        answers = request.get_json()
+        if not answers or not answers.get('research_topic'):
+            return jsonify({'error': 'InvalidRequest', 'message': 'Missing research_topic'}), 400
+
+        logger.info("Received expansion request for: %s", answers.get('research_topic'))
+        return jsonify(expand_questionnaire(answers)), 200
+
+    except Exception as e:
+        logger.exception("Error in /expand: %s", e)
+        return jsonify({'error': 'ExpansionError', 'message': str(e)}), 500
+
+
 @app.route('/generate', methods=['POST'])
 def generate_paper():
     """
-    Generate FULL research paper endpoint
+    Generate FULL research paper endpoint.
+
+    Accepts the 3-step form answers plus an optional `expanded` object (the
+    reviewed output of /expand). Without it, expansion runs here first. The
+    legacy 29-field payload is still accepted and used as-is.
     """
     try:
         questionnaire = request.get_json()
@@ -79,8 +104,20 @@ def generate_paper():
 
         logger.info("Received paper generation request for: %s", questionnaire.get('research_topic'))
 
+        expansion = None
+        if is_new_format(questionnaire):
+            expanded_fields = questionnaire.get('expanded')
+            if not expanded_fields:
+                # Once per generation, before the section loop.
+                expansion = expand_questionnaire(questionnaire)
+                expanded_fields = expansion['fields']
+            questionnaire = merge_for_generation(questionnaire, expanded_fields)
+
         # Run RAG pipeline for full paper
         result = rag_pipeline.generate_full_paper(questionnaire)
+        if expansion:
+            # Hand the expansion back so the client can cache it for regeneration.
+            result['expanded'] = expansion
 
         return jsonify(result), 200
 

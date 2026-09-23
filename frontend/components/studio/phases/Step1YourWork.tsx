@@ -1,10 +1,13 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { usePaperStore } from '@/lib/store/paperStore';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Button } from "@/components/ui/button";
+import { suggestDomain } from '@/lib/studio/questionnaire';
 
 const researchTypes = [
     { value: 'Experimental/Empirical', label: 'Experimental/Empirical', desc: 'I conducted experiments' },
@@ -21,7 +24,7 @@ const completionStatuses = [
     { value: 'Partially complete', label: 'Partially Complete', desc: 'Some parts done, some hypothetical' },
 ];
 
-export default function Phase1CoreIdentity() {
+export default function Step1YourWork() {
     const { inputs, updateInput } = usePaperStore();
 
     const addAuthor = () => {
@@ -44,6 +47,20 @@ export default function Phase1CoreIdentity() {
     };
 
     const authors = inputs.authors || [{ name: '', email: '', department: '', institution: '' }];
+
+    // Keep suggesting a domain from the topic until the user types their own.
+    const lastSuggestion = useRef('');
+    useEffect(() => {
+        const suggestion = suggestDomain(inputs.research_topic || '');
+        const current = inputs.domain || '';
+        if (suggestion && (current === '' || current === lastSuggestion.current)) {
+            updateInput('domain', suggestion);
+        }
+        lastSuggestion.current = suggestion;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [inputs.research_topic]);
+
+    const domainIsSuggested = Boolean(inputs.domain) && inputs.domain === suggestDomain(inputs.research_topic || '');
 
     return (
         <div className="space-y-8">
@@ -113,24 +130,7 @@ export default function Phase1CoreIdentity() {
                 ))}
             </div>
 
-            {/* Q1: Domain */}
-            <Card>
-                <CardHeader>
-                    <CardTitle>Research Domain ⭐</CardTitle>
-                    <CardDescription>
-                        What is the general field of your research?
-                    </CardDescription>
-                </CardHeader>
-                <CardContent>
-                    <Input
-                        placeholder="e.g., Artificial Intelligence, Computer Networks, Biomedical Engineering..."
-                        value={inputs.domain || ''}
-                        onChange={(e) => updateInput('domain', e.target.value)}
-                    />
-                </CardContent>
-            </Card>
-
-            {/* Q2: Topic */}
+            {/* Q1: Topic (+ auto-suggested domain) */}
             <Card>
                 <CardHeader>
                     <CardTitle>Research Topic ⭐</CardTitle>
@@ -138,66 +138,107 @@ export default function Phase1CoreIdentity() {
                         What specific problem or topic are you researching? Describe in one sentence.
                     </CardDescription>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-4">
                     <Input
                         placeholder='e.g., "Detecting fake news using deep learning" or "Improving battery life in IoT sensors"'
                         value={inputs.research_topic || ''}
                         onChange={(e) => updateInput('research_topic', e.target.value)}
                     />
-                </CardContent>
-            </Card>
-
-            {/* Q3: Research Type */}
-            <Card>
-                <CardHeader>
-                    <CardTitle>Research Type ⭐</CardTitle>
-                    <CardDescription>
-                        What type of research is this? Choose one:
-                    </CardDescription>
-                </CardHeader>
-                <CardContent>
-                    <div className="grid md:grid-cols-2 gap-3">
-                        {researchTypes.map((type) => (
-                            <button
-                                key={type.value}
-                                onClick={() => updateInput('research_type', type.value as any)}
-                                className={`p-4 rounded-xl border text-left transition-all ${inputs.research_type === type.value
-                                    ? 'border-nebula-500 bg-nebula-500/10 shadow-[0_0_15px_rgba(99,102,241,0.2)]'
-                                    : 'border-white/10 hover:border-white/20 hover:bg-white/5'
-                                    }`}
-                            >
-                                <div className="font-medium mb-1">{type.label}</div>
-                                <div className="text-sm text-gray-600">{type.desc}</div>
-                            </button>
-                        ))}
+                    <div className="space-y-2">
+                        <Label>Domain</Label>
+                        <Input
+                            placeholder="e.g., Artificial Intelligence, Computer Networks, Biomedical Engineering..."
+                            value={inputs.domain || ''}
+                            onChange={(e) => updateInput('domain', e.target.value)}
+                        />
+                        {domainIsSuggested && (
+                            <p className="text-sm text-gray-600">Suggested from your topic. Edit it if it&apos;s not right.</p>
+                        )}
                     </div>
                 </CardContent>
             </Card>
 
-            {/* Q4: Completion Status */}
+            {/* Q2: Type of work (research type + completion status) */}
             <Card>
                 <CardHeader>
-                    <CardTitle>Is Your Work Complete or Hypothetical? ⭐</CardTitle>
+                    <CardTitle>Type of Work ⭐</CardTitle>
                     <CardDescription>
-                        Choose one:
+                        What kind of research is this, and how far along is it? Choose one in each row.
+                    </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-6">
+                    <div className="space-y-2">
+                        <Label>Research type</Label>
+                        <div className="grid md:grid-cols-2 gap-3">
+                            {researchTypes.map((type) => (
+                                <button
+                                    key={type.value}
+                                    onClick={() => updateInput('research_type', type.value as any)}
+                                    className={`p-4 rounded-xl border text-left transition-all ${inputs.research_type === type.value
+                                        ? 'border-nebula-500 bg-nebula-500/10 shadow-[0_0_15px_rgba(99,102,241,0.2)]'
+                                        : 'border-white/10 hover:border-white/20 hover:bg-white/5'
+                                        }`}
+                                >
+                                    <div className="font-medium mb-1">{type.label}</div>
+                                    <div className="text-sm text-gray-600">{type.desc}</div>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="space-y-2">
+                        <Label>Completion status</Label>
+                        <div className="grid md:grid-cols-3 gap-3">
+                            {completionStatuses.map((status) => (
+                                <button
+                                    key={status.value}
+                                    onClick={() => updateInput('completion_status', status.value as any)}
+                                    className={`p-4 rounded-xl border text-left transition-all ${inputs.completion_status === status.value
+                                        ? 'border-nebula-500 bg-nebula-500/10 shadow-[0_0_15px_rgba(99,102,241,0.2)]'
+                                        : 'border-white/10 hover:border-white/20 hover:bg-white/5'
+                                        }`}
+                                >
+                                    <div className="font-medium mb-1">{status.label}</div>
+                                    <div className="text-sm text-gray-600">{status.desc}</div>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </CardContent>
+            </Card>
+
+            {/* Q3: Problem (importance + specific gap) */}
+            <Card>
+                <CardHeader>
+                    <CardTitle>What Problem Are You Solving? ⭐</CardTitle>
+                    <CardDescription>
+                        Why does this problem matter, and what exactly is missing or inadequate in current solutions? Explain in 3-6 sentences.
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
-                    <div className="grid md:grid-cols-3 gap-3">
-                        {completionStatuses.map((status) => (
-                            <button
-                                key={status.value}
-                                onClick={() => updateInput('completion_status', status.value as any)}
-                                className={`p-4 rounded-xl border text-left transition-all ${inputs.completion_status === status.value
-                                    ? 'border-nebula-500 bg-nebula-500/10 shadow-[0_0_15px_rgba(99,102,241,0.2)]'
-                                    : 'border-white/10 hover:border-white/20 hover:bg-white/5'
-                                    }`}
-                            >
-                                <div className="font-medium mb-1">{status.label}</div>
-                                <div className="text-sm text-gray-600">{status.desc}</div>
-                            </button>
-                        ))}
-                    </div>
+                    <Textarea
+                        placeholder="What real-world problem exists? Why does it matter? What do current solutions fail to do?"
+                        value={inputs.problem_statement || ''}
+                        onChange={(e) => updateInput('problem_statement', e.target.value)}
+                        rows={6}
+                    />
+                </CardContent>
+            </Card>
+
+            {/* Q4: Contribution */}
+            <Card>
+                <CardHeader>
+                    <CardTitle>What Is Your Main Contribution? ⭐</CardTitle>
+                    <CardDescription>
+                        What is the main thing your research contributes? Write 1-2 sentences.
+                    </CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <Textarea
+                        placeholder='e.g., "A new algorithm that..." or "A system that improves..." or "Evidence that shows..."'
+                        value={inputs.contribution || ''}
+                        onChange={(e) => updateInput('contribution', e.target.value)}
+                        rows={3}
+                    />
                 </CardContent>
             </Card>
         </div>

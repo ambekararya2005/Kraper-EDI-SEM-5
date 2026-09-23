@@ -7,38 +7,39 @@ import { Button } from '@/components/ui/button';
 import { ArrowLeft, ArrowRight, Check, Sparkles } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
-// Import phase components
-import Phase1CoreIdentity from '@/components/studio/phases/Phase1CoreIdentity';
-import Phase2Motivation from '@/components/studio/phases/Phase2Motivation';
-import Phase3Context from '@/components/studio/phases/Phase3Context';
-import Phase4Literature from '@/components/studio/phases/Phase4Literature';
-import Phase5Methodology from '@/components/studio/phases/Phase5Methodology';
-import Phase6Results from '@/components/studio/phases/Phase6Results';
-import Phase7Conclusion from '@/components/studio/phases/Phase7Conclusion';
-import Phase8Optional from '@/components/studio/phases/Phase8Optional';
+import { missingForStep } from '@/lib/studio/questionnaire';
+
+// Import step components
+import Step1YourWork from '@/components/studio/phases/Step1YourWork';
+import Step2HowYouDidIt from '@/components/studio/phases/Step2HowYouDidIt';
+import Step3WhatYouFound from '@/components/studio/phases/Step3WhatYouFound';
 
 const phases = [
-    { component: Phase1CoreIdentity, title: 'Core Identity' },
-    { component: Phase2Motivation, title: 'Motivation' },
-    { component: Phase3Context, title: 'Context' },
-    { component: Phase4Literature, title: 'Literature' },
-    { component: Phase5Methodology, title: 'Methodology' },
-    { component: Phase6Results, title: 'Results' },
-    { component: Phase7Conclusion, title: 'Conclusion' },
-    { component: Phase8Optional, title: 'Optional Details' },
+    { component: Step1YourWork, title: 'Your Work' },
+    { component: Step2HowYouDidIt, title: 'How You Did It' },
+    { component: Step3WhatYouFound, title: 'What You Found' },
 ];
 
 export default function QuestionnaireSetup() {
     const router = useRouter();
-    const { currentStep, nextStep, previousStep } = usePaperStore();
+    const { inputs, currentStep, nextStep, previousStep } = usePaperStore();
     const [direction, setDirection] = useState(1);
+    const [attempted, setAttempted] = useState(false);
 
-    const CurrentPhaseComponent = phases[currentStep].component;
-    const progress = ((currentStep + 1) / phases.length) * 100;
+    // Guard against a stale persisted index.
+    const step = Math.min(currentStep, phases.length - 1);
+    const CurrentPhaseComponent = phases[step].component;
+    const progress = ((step + 1) / phases.length) * 100;
+    const missing = missingForStep(step, inputs);
 
     const handleNext = () => {
+        if (missing.length > 0) {
+            setAttempted(true);
+            return;
+        }
+        setAttempted(false);
         setDirection(1);
-        if (currentStep === phases.length - 1) {
+        if (step === phases.length - 1) {
             router.push('/studio/workspace');
         } else {
             nextStep();
@@ -46,6 +47,7 @@ export default function QuestionnaireSetup() {
     };
 
     const handlePrevious = () => {
+        setAttempted(false);
         setDirection(-1);
         previousStep();
     };
@@ -74,10 +76,10 @@ export default function QuestionnaireSetup() {
                     <div className="flex items-center justify-between">
                         <div>
                             <h2 className="text-xs font-medium text-nebula-400 uppercase tracking-wider mb-1">
-                                Phase {currentStep + 1} / {phases.length}
+                                Step {step + 1} / {phases.length}
                             </h2>
                             <h1 className="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-gray-400">
-                                {phases[currentStep].title}
+                                {phases[step].title}
                             </h1>
                         </div>
                         <div className="hidden sm:flex items-center gap-2 text-xs text-dust/50 border border-white/5 px-3 py-1 rounded-full">
@@ -92,7 +94,7 @@ export default function QuestionnaireSetup() {
             <main className="relative z-10 max-w-4xl mx-auto px-6 py-12">
                 <AnimatePresence mode="wait" custom={direction}>
                     <motion.div
-                        key={currentStep}
+                        key={step}
                         custom={direction}
                         initial={{ opacity: 0, x: direction * 50, filter: "blur(10px)" }}
                         animate={{ opacity: 1, x: 0, filter: "blur(0px)" }}
@@ -104,20 +106,27 @@ export default function QuestionnaireSetup() {
                     </motion.div>
                 </AnimatePresence>
 
+                {/* Required answers still missing on this step */}
+                {attempted && missing.length > 0 && (
+                    <div role="alert" className="mt-8 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+                        Please complete: {missing.join(' · ')}
+                    </div>
+                )}
+
                 {/* Navigation */}
                 <div className="flex items-center justify-between mt-12 pt-8 border-t border-white/5">
                     <Button
                         variant="ghost"
                         onClick={handlePrevious}
-                        disabled={currentStep === 0}
+                        disabled={step === 0}
                         className="text-dust hover:text-white hover:bg-white/5"
                     >
                         <ArrowLeft className="w-4 h-4 mr-2" />
-                        Previous Phase
+                        Previous Step
                     </Button>
 
-                    <Button onClick={handleNext} variant={currentStep === phases.length - 1 ? "primary" : "outline"} className="px-8">
-                        {currentStep === phases.length - 1 ? (
+                    <Button onClick={handleNext} variant={step === phases.length - 1 ? "primary" : "outline"} className="px-8">
+                        {step === phases.length - 1 ? (
                             <>
                                 <Check className="w-4 h-4 mr-2" />
                                 Initialize Generation

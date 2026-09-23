@@ -1,5 +1,12 @@
 import axios from 'axios';
-import type { QuestionnaireInputs, GenerationResponse } from '@/lib/types';
+import type { QuestionnaireInputs, GenerationResponse, ExpandedFields, ExpansionResult } from '@/lib/types';
+import type { FormAnswers } from '@/lib/studio/questionnaire';
+
+// What /expand and /generate accept: the form answers (+ the reviewed expansion for /generate).
+export type GenerationRequest = FormAnswers & {
+    authors: QuestionnaireInputs['authors'];
+    expanded?: ExpandedFields;
+};
 
 // BYPASS NODE.JS - Connect DIRECTLY to Python service
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:5002';
@@ -16,9 +23,18 @@ const apiClient = axios.create({
 
 export const paperApi = {
     /**
+     * Turn the 3-step answers into the structured fields the paper prompts use,
+     * for the user to review before generating. One LLM call.
+     */
+    expandInputs: async (inputs: GenerationRequest): Promise<ExpansionResult> => {
+        const response = await apiClient.post('/expand', inputs);
+        return response.data;
+    },
+
+    /**
      * Generate a complete research paper - DIRECT Python call
      */
-    generatePaper: async (inputs: QuestionnaireInputs): Promise<GenerationResponse> => {
+    generatePaper: async (inputs: GenerationRequest): Promise<GenerationResponse> => {
         const response = await apiClient.post('/generate', inputs);
         // Python returns { paper_sections: {...}, metadata: {...} }
         // Transform to match our frontend expectation

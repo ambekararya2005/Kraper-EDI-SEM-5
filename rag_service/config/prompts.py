@@ -25,9 +25,20 @@ TONE: Objective, precise, scholarly
 STYLE: IEEE Conference/Journal standard
 """
 
+# Shown in place of any field the user left empty, so the model sees an explicit
+# gap instead of a blank it might fill with invented content.
+NOT_PROVIDED = "Not provided"
+
+# Completion statuses / research types for which results are expectations, not measurements.
+HYPOTHETICAL_MARKERS = ('hypothetical', 'proposed')
+
+
 def get_section_prompt(section_name):
     """
-    Returns section-specific writing guidelines
+    Returns section-specific writing guidelines.
+
+    Names in single quotes ('Like This') refer to labelled fields in the
+    RESEARCH DATA block built by build_generation_prompt(); keep them in sync.
     """
     prompts = {
         "Title and Author": """
@@ -50,10 +61,10 @@ Max 250 words.
 
         "Introduction": """
 TASK: Write the Introduction section.
-1. Broad Context: Introduce the general area
-2. Problem Statement: Specific gap/issue
-3. Motivation: Why this matters
-4. Contributions: List the key contributions clearly
+1. Broad Context: Introduce the general area ('Background')
+2. Problem Statement: Specific gap/issue ('Specific Problem')
+3. Motivation: Why this matters ('Problem Importance')
+4. Contributions: List the key contributions clearly ('Key Contribution', 'Objectives')
 5. Paper Structure: Brief roadmap
 """,
 
@@ -68,6 +79,7 @@ TASK: Write the Literature Review.
 
         "Related Work": """
 TASK: Write the Related Work section (distinct from Lit Review if needed, or focused on direct competitors).
+- Discuss the 'Related Approaches' and the gaps in them ('Prior Limitations').
 - Compare your approach strictly against the 'Comparison Baselines' provided.
 - Highlight why your method is different/better.
 """,
@@ -77,12 +89,12 @@ TASK: Write the Problem Formulation section.
 - Define the problem formally and mathematically if possible.
 - Define inputs, outputs, and constraints.
 - State the objective function or goal clearly.
-- Use Formal Definition provided if available.
+- Use the 'Formal Definition' provided if available.
 """,
 
         "Methodology": """
 TASK: Write the Methodology section.
-- Overview: High-level approach
+- Overview: High-level approach ('Approach Overview')
 - Workflow: Step-by-step process ('System Workflow')
 - Algorithms: Specific techniques used ('Algorithms')
 - Explain rationale for choices.
@@ -90,7 +102,7 @@ TASK: Write the Methodology section.
 
         "System Architecture": """
 TASK: Write the System Architecture section.
-- Describe the system components and how they interact.
+- Describe the system components and how they interact ('Architecture Details', 'System Workflow').
 - **CRITICAL REQUIREMENT**: You MUST suggest image placeholders where a diagram would be helpful.
 - Format for images: `**[IMAGE SUGGESTION: <Description of the diagram>]**`
 - Explain the data flow clearly.
@@ -98,7 +110,7 @@ TASK: Write the System Architecture section.
 
         "Results and Discussion": """
 TASK: Write the Results and Discussion section.
-- Setup: Dataset and Tools used
+- Setup: Dataset and Tools used ('Dataset Details', 'Tools Used')
 - Quantitative Analysis: Present the 'Quantitative Results'
 - Interpretation: Explain what the results mean ('Result Interpretation')
 - Comparison: Analyze performance vs baselines ('Comparison Analysis')
@@ -109,21 +121,22 @@ TASK: Write the Results and Discussion section.
 TASK: Write the Critical Analysis / Conclusion.
 - Honest discussion of 'Current Limitations'.
 - Concrete 'Future Work' directions.
+- Address the 'Ethical Considerations' if provided.
 """,
 
         "Experimental Setup": """
 TASK: Write the Experimental Setup section.
-- Dataset Details: Describe the dataset used.
+- Dataset Details: Describe the dataset used ('Dataset Details').
 - Train-Test Split: How data was divided.
-- Baselines: List models used for comparison.
-- Evaluation Metrics: Accuracy, F1, RMSE, etc.
-- Hardware & Tools: GPU/TPU, libraries (PyTorch, TensorFlow).
+- Baselines: List models used for comparison ('Comparison Baselines').
+- Evaluation: How the approach is validated and with which metrics ('Validation Method').
+- Hardware & Tools: GPU/TPU, libraries ('Tools Used').
 """,
 
         "Conclusion": """
 TASK: Write the Conclusion section.
-- Summary: Recap the work done.
-- Key Results: Highlight best performance metrics.
+- Summary: Recap the work done ('Conclusion Summary').
+- Key Results: Highlight best performance metrics ('Key Results').
 - Practical Impact: Real-world significance.
 - Closing Statement: Final thought.
 """,
@@ -142,8 +155,21 @@ TASK: Generate a robust placeholder Reference list.
 - These do not need to be real papers, but should look academically correct for the domain.
 """
     }
-    
+
     return prompts.get(section_name, "Write this section following IEEE standards.")
+
+
+def is_hypothetical(questionnaire):
+    """True when the work is proposed/not yet done, so results are expectations."""
+    status = f"{questionnaire.get('completion_status') or ''} {questionnaire.get('research_type') or ''}".lower()
+    return any(marker in status for marker in HYPOTHETICAL_MARKERS)
+
+
+def _field(questionnaire, key):
+    value = questionnaire.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return NOT_PROVIDED
+    return str(value).strip()
 
 
 def build_generation_prompt(questionnaire, retrieved_context, section):
@@ -151,47 +177,62 @@ def build_generation_prompt(questionnaire, retrieved_context, section):
     Constructs the prompt for a specific section
     """
     section_guidelines = get_section_prompt(section)
-    
+    q = lambda key: _field(questionnaire, key)
+
+    results_note = ""
+    if is_hypothetical(questionnaire):
+        results_note = (
+            "NOTE: This work is not yet complete. The results below are EXPECTED outcomes, "
+            "not measurements. Present them as anticipated results and never report them as achieved.\n"
+        )
+
     prompt = f"""You are writing the **{section}** section of a research paper.
 
 ---
-RESEARCH DATE FROM USER:
-Domain: {questionnaire.get('domain')}
-Topic: {questionnaire.get('research_topic')}
-Type: {questionnaire.get('research_type')}
-Status: {questionnaire.get('completion_status')}
+RESEARCH DATA FROM USER:
+Domain: {q('domain')}
+Topic: {q('research_topic')}
+Research Type: {q('research_type')}
+Completion Status: {q('completion_status')}
 
-MOTIVATION:
-Importance: {questionnaire.get('problem_importance')}
-Contribution: {questionnaire.get('key_contribution')}
+MOTIVATION & BACKGROUND:
+Background: {q('background_info')}
+Problem Importance: {q('problem_importance')}
+Key Contribution: {q('key_contribution')}
 
 PROBLEM:
-Gap: {questionnaire.get('specific_problem')}
-Objectives: {questionnaire.get('objectives')}
+Specific Problem: {q('specific_problem')}
+Objectives: {q('objectives')}
+Formal Definition: {q('formal_problem_def')}
+
+RELATED WORK:
+Related Approaches: {q('related_approaches')}
+Prior Limitations: {q('prior_limitations')}
+Comparison Baselines: {q('comparison_baselines')}
 
 METHODOLOGY:
-Approach: {questionnaire.get('approach_overview')}
-Workflow: {questionnaire.get('system_workflow')}
-Algorithms: {questionnaire.get('algorithms')}
-Data: {questionnaire.get('dataset_details')}
-Tools: {questionnaire.get('tools_used')}
+Approach Overview: {q('approach_overview')}
+System Workflow: {q('system_workflow')}
+Algorithms: {q('algorithms')}
+Architecture Details: {q('architecture_details')}
+Dataset Details: {q('dataset_details')}
+Tools Used: {q('tools_used')}
+Validation Method: {q('validation_method')}
 
 RESULTS:
-Key Results: {questionnaire.get('key_results')}
-Metrics: {questionnaire.get('quantitative_results')}
-Interpretation: {questionnaire.get('result_interpretation')}
+{results_note}Key Results: {q('key_results')}
+Quantitative Results: {q('quantitative_results')}
+Result Interpretation: {q('result_interpretation')}
+Comparison Analysis: {q('comparison_analysis')}
 
-COMPARISON:
-Related Work: {questionnaire.get('related_approaches')}
-Baselines: {questionnaire.get('comparison_baselines')}
+CONCLUSION:
+Current Limitations: {q('current_limitations')}
+Future Work: {q('future_work')}
+Conclusion Summary: {q('conclusion_summary')}
 
-LIMITATIONS:
-Limitations: {questionnaire.get('current_limitations')}
-Future: {questionnaire.get('future_work')}
-
-EXTRAS:
-Architecture: {questionnaire.get('architecture_details', 'N/A')}
-Formal Def: {questionnaire.get('formal_problem_def', 'N/A')}
+AUTHOR CONSTRAINTS:
+Ethical Considerations: {q('ethical_considerations')}
+Special Requirements: {q('special_requirements')}
 ---
 
 RETRIEVED CONTEXT (Use for background/style/theory):
@@ -206,6 +247,8 @@ WRITING INSTRUCTIONS:
 - Write ONLY the content for the {section} section.
 - Do not repeat the section title as a header.
 - Maintain flow and academic tone.
+- A field marked "{NOT_PROVIDED}" has no data: do not invent content for it; omit that point or keep it general. Never tell the reader that information was not provided.
+- Follow the author's 'Special Requirements' if any are given.
 - If writing "System Architecture", remember the layout requirements.
 """
     return prompt

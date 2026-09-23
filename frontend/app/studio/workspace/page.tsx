@@ -3,8 +3,12 @@
 import { useEffect, useState, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { usePaperStore } from '@/lib/store/paperStore';
-import { paperApi } from '@/lib/api/client';
+import { paperApi, type GenerationRequest } from '@/lib/api/client';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import type { CachedExpansion, ExpandedFields } from '@/lib/types';
+import { answersHash, formAnswers, EXPANDED_FIELD_GROUPS } from '@/lib/studio/questionnaire';
+import { loadCachedExpansion, saveQuestionnaire } from '@/lib/studio/expansionCache';
 import { Sparkles, Download, FileText, ChevronLeft, LogOut, Code, Eye, Terminal, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
@@ -37,7 +41,9 @@ const Editor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
 export default function WorkspacePage() {
     const router = useRouter();
-    const { inputs, generatedSections, setGeneratedSections, formattingMode, setFormattingMode, isGenerating, setIsGenerating, setError, error } = usePaperStore();
+    const { inputs, generatedSections, setGeneratedSections, formattingMode, setFormattingMode, isGenerating, setIsGenerating, setError, error, expansion, setExpansion, questionnaireId, setQuestionnaireId } = usePaperStore();
+    const [isExpanding, setIsExpanding] = useState(false);
+    const [reviewing, setReviewing] = useState(false);
 
     // Explicit Order for Visual Display
     const SECTION_DISPLAY_ORDER = [
@@ -75,69 +81,81 @@ export default function WorkspacePage() {
 
 
 
+    // The 3-step answers, plus the reviewed expansion once there is one.
+    const buildRequest = (expanded?: ExpandedFields): GenerationRequest => ({
+        authors: inputs.authors || [],
+        ...formAnswers(inputs),
+        ...(expanded ? { expanded } : {}),
+    });
+
+    // Saves run one after another so a quick "Generate" click can't race the
+    // first save into inserting a second row.
+    const saveChain = useRef<Promise<void>>(Promise.resolve());
+    const persistDraft = (exp: CachedExpansion) => {
+        saveChain.current = saveChain.current.then(async () => {
+            const currentId = usePaperStore.getState().questionnaireId;
+            const id = await saveQuestionnaire(currentId, inputs, exp);
+            if (id && id !== currentId) setQuestionnaireId(id);
+        });
+        return saveChain.current;
+    };
+
+    // First run: expand the answers and stop for review. Regenerating reuses the
+    // reviewed expansion (local, then the Supabase copy) while the answers are unchanged.
     const handleGenerate = async () => {
+        setError(null);
+        const sourceHash = await answersHash(inputs);
+        if (expansion?.sourceHash === sourceHash) {
+            await runGeneration(expansion.fields);
+            return;
+        }
+
+        setIsExpanding(true);
+        try {
+            const cached = questionnaireId ? await loadCachedExpansion(questionnaireId, sourceHash) : null;
+            if (cached) {
+                setExpansion(cached);
+                await runGeneration(cached.fields);
+                return;
+            }
+            const fresh: CachedExpansion = { ...(await paperApi.expandInputs(buildRequest())), sourceHash };
+            setExpansion(fresh);
+            setReviewing(true);
+            void persistDraft(fresh);
+        } catch (error: any) {
+            console.error('Expansion error:', error);
+            setError(error.response?.data?.message || error.message || 'Failed to prepare your answers');
+        } finally {
+            setIsExpanding(false);
+        }
+    };
+
+    const updateExpandedField = (key: keyof ExpandedFields, value: string) => {
+        if (!expansion) return;
+        setExpansion({ ...expansion, fields: { ...expansion.fields, [key]: value } });
+    };
+
+    const handleConfirmExpansion = async () => {
+        if (!expansion) return;
+        setReviewing(false);
+        void persistDraft(expansion); // save the user's edits
+        await runGeneration(expansion.fields);
+    };
+
+    const runGeneration = async (expanded: ExpandedFields) => {
         setIsGenerating(true);
         setError(null);
         setGenerationProgress(0);
 
         try {
-            // Map all 29 questionnaire inputs to backend format
-            const payload = {
-                // Author Info
-                authors: inputs.authors || [],
-
-                // Core Info (Q1-Q4)
-                domain: inputs.domain || '',
-                research_topic: inputs.research_topic || '',
-                research_type: inputs.research_type || '',
-                completion_status: inputs.completion_status || '',
-
-                // Motivation (Q5-Q7)
-                problem_importance: inputs.problem_importance || '',
-                key_contribution: inputs.key_contribution || '',
-                key_results: inputs.key_results || '',
-
-                // Context (Q8-Q10)
-                background_info: inputs.background_info || '',
-                specific_problem: inputs.specific_problem || '',
-                objectives: inputs.objectives || '',
-
-                // Literature (Q11-Q13)
-                related_approaches: inputs.related_approaches || '',
-                prior_limitations: inputs.prior_limitations || '',
-                comparison_baselines: inputs.comparison_baselines || '',
-
-                // Methodology (Q14-Q19)
-                approach_overview: inputs.approach_overview || '',
-                system_workflow: inputs.system_workflow || '',
-                algorithms: inputs.algorithms || '',
-                dataset_details: inputs.dataset_details || '',
-                tools_used: inputs.tools_used || '',
-                validation_method: inputs.validation_method || '',
-
-                // Results (Q20-Q22)
-                quantitative_results: inputs.quantitative_results || '',
-                result_interpretation: inputs.result_interpretation || '',
-                comparison_analysis: inputs.comparison_analysis || '',
-
-                // Conclusion (Q23-Q25)
-                current_limitations: inputs.current_limitations || '',
-                future_work: inputs.future_work || '',
-                conclusion_summary: inputs.conclusion_summary || '',
-
-                // Optional (Q26-Q29)
-                formal_problem_def: inputs.formal_problem_def || '',
-                architecture_details: inputs.architecture_details || '',
-                ethical_considerations: inputs.ethical_considerations || '',
-                special_requirements: inputs.special_requirements || '',
-            };
+            const payload = buildRequest(expanded);
 
             // Progress Simulation
             const progressInterval = setInterval(() => {
                 setGenerationProgress(prev => Math.min(prev + (Math.random() * 5), 90));
             }, 800);
 
-            const response = await paperApi.generatePaper(payload as any);
+            const response = await paperApi.generatePaper(payload);
 
             clearInterval(progressInterval);
             setGenerationProgress(100);
@@ -390,8 +408,14 @@ ${authorBlock}
                                 </div>
                             </div>
                             <div className="flex gap-2">
-                                <Button variant="outline" size="sm" className="gap-2 bg-white/5 border-white/10 hover:bg-white/10 text-white" onClick={handleGenerate} disabled={isGenerating}>
-                                    <RefreshCw className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
+                                {expansion && (
+                                    <Button variant="outline" size="sm" className="gap-2 bg-white/5 border-white/10 hover:bg-white/10 text-white" onClick={() => setReviewing(true)} disabled={isGenerating || isExpanding}>
+                                        <Eye className="w-4 h-4" />
+                                        Review details
+                                    </Button>
+                                )}
+                                <Button variant="outline" size="sm" className="gap-2 bg-white/5 border-white/10 hover:bg-white/10 text-white" onClick={handleGenerate} disabled={isGenerating || isExpanding}>
+                                    <RefreshCw className={`w-4 h-4 ${isGenerating || isExpanding ? 'animate-spin' : ''}`} />
                                     Regenerate
                                 </Button>
                             </div>
@@ -517,20 +541,68 @@ ${authorBlock}
                             )}
 
                             {/* Empty State */}
-                            {!error && !isGenerating && Object.keys(generatedSections).length === 0 && (
+                            {!error && !isGenerating && !reviewing && Object.keys(generatedSections).length === 0 && (
                                 <div className="flex flex-col items-center justify-center h-full text-center p-8">
                                     <div className="w-16 h-16 bg-white/5 rounded-full flex items-center justify-center mb-4">
-                                        <Sparkles className="w-8 h-8 text-indigo-400" />
+                                        <Sparkles className={`w-8 h-8 text-indigo-400 ${isExpanding ? 'animate-pulse' : ''}`} />
                                     </div>
                                     <h3 className="text-xl font-bold text-white mb-2">Ready to Write</h3>
-                                    <p className="text-gray-400 max-w-md mb-6">Paper generation has not started yet.</p>
-                                    <Button onClick={handleGenerate} className="bg-indigo-600 hover:bg-indigo-700">
+                                    <p className="text-gray-400 max-w-md mb-6">
+                                        {isExpanding ? 'Organizing your answers for review…' : 'Paper generation has not started yet.'}
+                                    </p>
+                                    <Button onClick={handleGenerate} disabled={isExpanding} className="bg-indigo-600 hover:bg-indigo-700">
                                         Start Generation
                                     </Button>
                                 </div>
                             )}
 
-                            {!error && isGenerating ? (
+                            {!error && !isGenerating && reviewing && expansion ? (
+                                // Review the expanded answers before generating
+                                <div className="max-w-3xl mx-auto space-y-8 pb-8">
+                                    <div>
+                                        <h3 className="text-xl font-bold text-white mb-2">Review before writing</h3>
+                                        <p className="text-gray-400">
+                                            Your answers were organized into the details the paper is written from. Nothing here should be new information:
+                                            fix anything that&apos;s wrong and delete anything you didn&apos;t say. Empty fields are left out of the paper.
+                                        </p>
+                                        {expansion.removed.length > 0 && (
+                                            <p className="text-xs text-gray-500 mt-2">
+                                                {expansion.removed.length} suggested sentence(s) mentioned numbers or names that aren&apos;t in your answers and were removed.
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    {EXPANDED_FIELD_GROUPS.map((group) => (
+                                        <div key={group.title} className="space-y-4">
+                                            <h3 className="text-xs uppercase tracking-wider text-gray-400 font-bold flex items-center gap-2">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
+                                                {group.title}
+                                            </h3>
+                                            {group.fields.map(([key, label]) => (
+                                                <div key={key} className="group">
+                                                    <label className="text-xs text-gray-500 uppercase group-hover:text-indigo-400 transition-colors">{label}</label>
+                                                    <Textarea
+                                                        className="mt-1 text-sm"
+                                                        placeholder="Left empty: not in your answers."
+                                                        value={expansion.fields[key] ?? ''}
+                                                        onChange={(e) => updateExpandedField(key, e.target.value)}
+                                                        rows={Math.min(8, Math.max(2, (expansion.fields[key] ?? '').split('\n').length + 1))}
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ))}
+
+                                    <div className="flex items-center justify-between pt-4 border-t border-white/10">
+                                        <Button variant="ghost" className="text-gray-400 hover:text-white" onClick={() => router.push('/studio/setup')}>
+                                            Edit answers
+                                        </Button>
+                                        <Button onClick={handleConfirmExpansion} className="bg-indigo-600 hover:bg-indigo-700">
+                                            Generate Paper
+                                        </Button>
+                                    </div>
+                                </div>
+                            ) : !error && isGenerating ? (
                                 // ... (Spinner) ...
                                 <div className="flex flex-col items-center justify-center h-full">
                                     {/* ... Spinner code ... */}
