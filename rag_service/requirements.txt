@@ -1,0 +1,39 @@
+# Python RAG Service Dependencies
+# Install with: pip install -r requirements.txt
+
+# Web Framework
+flask==3.0.0
+flask-cors==4.0.0
+
+# LangChain Ecosystem
+langchain==0.1.0
+langchain-community==0.0.10
+
+# Vector Store & Embeddings
+faiss-cpu
+# Explicitly install torch CPU version first to keep slug size down and ensure compatibility
+torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+sentence-transformers==2.5.1
+
+# PDF Processing
+pypdf==3.17.4
+pdfplumber==0.10.3
+
+# LLM Client (OpenAI-compatible for Groq/Together/Fireworks)
+openai>=1.55.0
+httpx==0.27.2
+
+# Utilities
+python-dotenv==1.0.0
+numpy==1.24.3
+tiktoken==0.5.2
+
+# Optional: For better text chunking
+nltk==3.8.1
+
+# Production Server (for Render/Heroku)
+gunicorn==21.2.0
+
+# Web Scraping (for conferences)
+requests==2.31.0
+beautifulsoup4==4.12.2
