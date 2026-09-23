@@ -15,10 +15,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select"
-import axios from 'axios';
-
-// API Configuration
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:5002";
+import apiClient from '@/lib/api/client';
 
 interface Conference {
     id: string;
@@ -51,8 +48,8 @@ export default function ConferencesPage() {
         setLoading(true);
         setError('');
         try {
-            // Use local python service
-            const response = await axios.post(`${API_URL}/conferences`, {
+            // Python service; apiClient attaches the Supabase access token
+            const response = await apiClient.post('/conferences', {
                 domain: domainQuery
             }, { timeout: 60000 });
 

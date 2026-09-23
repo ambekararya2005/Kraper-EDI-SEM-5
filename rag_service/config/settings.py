@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     SUPABASE_URL: str
     SUPABASE_SERVICE_ROLE_KEY: str
     SUPABASE_JWT_ISSUER: Optional[str] = None
+    # Only used if the project still signs with the legacy HS256 shared secret
+    # (its JWKS endpoint then has no usable keys). See core/auth.py.
+    SUPABASE_JWT_SECRET: Optional[str] = None
 
     # --- Retrieval ---
     FAISS_INDEX_PATH: Path = Path('data/faiss_index')
@@ -120,6 +123,10 @@ class Settings(BaseSettings):
         if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
             raise ValueError('CHUNK_OVERLAP must be smaller than CHUNK_SIZE')
         return self
+
+    @property
+    def supabase_jwks_url(self) -> str:
+        return f'{self.SUPABASE_URL}/auth/v1/.well-known/jwks.json'
 
     @property
     def llm_base_url(self) -> str:

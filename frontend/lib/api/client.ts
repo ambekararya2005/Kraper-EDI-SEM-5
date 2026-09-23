@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { QuestionnaireInputs, GenerationResponse, ExpandedFields, ExpansionResult } from '@/lib/types';
 import type { FormAnswers } from '@/lib/studio/questionnaire';
+import { createClient } from '@/lib/supabase/client';
 
 // What /expand and /generate accept: the form answers (+ the reviewed expansion for /generate).
 export type GenerationRequest = FormAnswers & {
@@ -19,7 +20,15 @@ const apiClient = axios.create({
     timeout: 600000, // 10 minutes for full paper generation
 });
 
-// TODO(supabase): attach Supabase session JWT here
+// Every call to the Python service carries the signed-in user's access token.
+// getSession() refreshes an expired token before returning it.
+apiClient.interceptors.request.use(async (config) => {
+    const { data: { session } } = await createClient().auth.getSession();
+    if (session) {
+        config.headers.Authorization = `Bearer ${session.access_token}`;
+    }
+    return config;
+});
 
 export const paperApi = {
     /**

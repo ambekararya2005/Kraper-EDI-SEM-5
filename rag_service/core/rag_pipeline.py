@@ -16,6 +16,7 @@ from langchain_community.vectorstores import FAISS
 
 from .llm_client import get_llm_client
 from config.prompts import SYSTEM_PROMPT, build_generation_prompt
+from config.sections import SECTIONS
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -117,9 +118,13 @@ class RAGPipeline:
         logger.info("Retrieved %d relevant chunks", len(docs))
         return context_text, metadata_list
 
-    def generate_full_paper(self, questionnaire):
+    def generate_full_paper(self, questionnaire, on_section=None):
         """
-        Generates a complete research paper by iterating through sections
+        Generates a complete research paper by iterating through SECTIONS.
+
+        on_section(section, result, duration_ms, error), if given, is called after
+        every LLM call: with the LLMResult on success, or with result=None and the
+        exception on failure (which is then re-raised).
         """
         logger.info("Starting full paper generation")
 
@@ -127,27 +132,6 @@ class RAGPipeline:
 
         # Step 1: Retrieve context (Global context for consistency)
         context, metadata = self.retrieve_context(questionnaire)
-
-        # Step 2: Define Sections to Generate (EXACT ORDER PER USER SPEC)
-        sections_to_generate = [
-            # Front Matter (Title/Author done manually above)
-            "Abstract",
-            "Keywords",
-
-            # Main Paper Body
-            "Introduction",
-            "Related Work",                  # Section 2
-            "Problem Formulation",           # Section 3 (equations here)
-            "Methodology",                   # Section 4 (Proposed Methodology)
-            "Experimental Setup",            # Section 5 (CRITICAL for reviewers)
-            "Results and Discussion",        # Section 6
-            "System Architecture",           # Section 7 (Optional, after results)
-            "Limitations and Future Scope",  # Section 8
-            "Conclusion",                    # Section 9
-
-            # Back Matter
-            "References"
-        ]
 
         paper_content = {}
 
@@ -190,26 +174,30 @@ class RAGPipeline:
         paper_content['Title and Author'] = front_matter.strip()
         logger.info("Title and author block formatted for %d author(s)", len(authors))
 
-        # Step 3: Iterate and Generate
-        for section in sections_to_generate:
-            logger.info("Generating section: %s", section)
+        # Step 2: Iterate and Generate, in the canonical order
+        for section in SECTIONS:
+            logger.info("Generating section: %s", section.heading)
 
             # Construct prompt for this specific section
-            user_prompt = build_generation_prompt(questionnaire, context, section)
+            user_prompt = build_generation_prompt(questionnaire, context, section.heading)
 
-            # Generate text
-            # Use slightly higher max_tokens for content-heavy sections
-            max_tokens = 1500 if section in ["Introduction", "Methodology", "Results and Discussion"] else 800
+            call_start = time.monotonic()
+            try:
+                result = self.llm_client.complete(
+                    system_prompt=SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    max_tokens=section.max_tokens,
+                    temperature=0.3
+                )
+            except Exception as e:
+                if on_section:
+                    on_section(section, None, int((time.monotonic() - call_start) * 1000), e)
+                raise
+            if on_section:
+                on_section(section, result, int((time.monotonic() - call_start) * 1000), None)
 
-            generated_text = self.llm_client.generate(
-                system_prompt=SYSTEM_PROMPT,
-                user_prompt=user_prompt,
-                max_tokens=max_tokens,
-                temperature=0.3
-            )
-
-            paper_content[section] = generated_text
-            logger.info("Section %s completed (%d chars)", section, len(generated_text))
+            paper_content[section.heading] = result.text
+            logger.info("Section %s completed (%d chars)", section.heading, len(result.text))
 
         total_time = (time.time() - start_time) * 1000
         logger.info("Paper generation complete in %.1fs", total_time / 1000)

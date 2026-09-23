@@ -6,12 +6,21 @@ model all come from config.settings, so every caller talks to the same endpoint.
 """
 
 import logging
+from dataclasses import dataclass
+from typing import Optional
 
 from openai import OpenAI
 
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    text: str
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
 
 
 class CloudLLMClient:
@@ -27,8 +36,12 @@ class CloudLLMClient:
         logger.info("LLM client initialized: %s (%s) at %s", self.provider, self.model_name, settings.llm_base_url)
 
     def generate(self, system_prompt, user_prompt, max_tokens=1000, temperature=0.3):
+        """Generate text using the configured LLM. Returns just the text; see complete()."""
+        return self.complete(system_prompt, user_prompt, max_tokens, temperature).text
+
+    def complete(self, system_prompt, user_prompt, max_tokens=1000, temperature=0.3):
         """
-        Generate text using the configured LLM
+        Generate text using the configured LLM, with token usage
 
         Args:
             system_prompt (str): System message for conditioning
@@ -37,7 +50,8 @@ class CloudLLMClient:
             temperature (float): Sampling temperature (0.0 = deterministic)
 
         Returns:
-            str: Generated text
+            LLMResult: generated text plus prompt/completion token counts
+                (None when the provider does not report usage)
         """
         try:
             logger.info(
@@ -60,15 +74,20 @@ class CloudLLMClient:
 
             generated_text = response.choices[0].message.content
 
-            if getattr(response, 'usage', None):
+            usage = getattr(response, 'usage', None)
+            if usage:
                 logger.info(
                     "Tokens used: total=%s prompt=%s completion=%s",
-                    response.usage.total_tokens,
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
+                    usage.total_tokens,
+                    usage.prompt_tokens,
+                    usage.completion_tokens,
                 )
 
-            return generated_text
+            return LLMResult(
+                text=generated_text,
+                prompt_tokens=getattr(usage, 'prompt_tokens', None),
+                completion_tokens=getattr(usage, 'completion_tokens', None),
+            )
 
         except Exception as e:
             logger.error("LLM API error from %s: %s", self.provider, e)
