@@ -3,23 +3,13 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { motion } from 'framer-motion';
-import { Sparkles, LayoutDashboard, Home, Users, Menu, X, User as UserIcon, LogOut, Lightbulb, DollarSign, Info } from 'lucide-react';
+import { Sparkles, LayoutDashboard, Home, Users, Menu, X, Lightbulb, DollarSign, Info } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { useAuth } from '@/lib/context/AuthContext';
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuLabel,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 
 export default function Navbar() {
     const pathname = usePathname();
     const [isOpen, setIsOpen] = useState(false);
-    const { user, signOut } = useAuth();
 
     const links = [
         { href: '/', label: 'Home', icon: Home },
@@ -69,44 +59,11 @@ export default function Navbar() {
 
                 {/* User Profile / Login */}
                 <div className="hidden md:flex items-center gap-4 ml-4 pl-4 border-l border-white/10">
-                    {user ? (
-                        <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon" className="rounded-full w-9 h-9 border border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/20">
-                                    {user.photoURL ? (
-                                        <img src={user.photoURL} alt="User" className="w-full h-full rounded-full object-cover" />
-                                    ) : (
-                                        <UserIcon className="w-4 h-4" />
-                                    )}
-                                </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent className="w-56 bg-[#0B0C15] border-white/10 text-white backdrop-blur-xl" align="end">
-                                <DropdownMenuLabel>
-                                    <div className="flex flex-col space-y-1">
-                                        <p className="text-sm font-medium leading-none">{user.displayName || 'Researcher'}</p>
-                                        <p className="text-xs leading-none text-gray-400">{user.email}</p>
-                                    </div>
-                                </DropdownMenuLabel>
-                                <DropdownMenuSeparator className="bg-white/10" />
-                                <DropdownMenuItem asChild>
-                                    <Link href="/profile" className="cursor-pointer hover:bg-white/5 focus:bg-white/5">
-                                        <UserIcon className="mr-2 h-4 w-4" />
-                                        <span>Profile</span>
-                                    </Link>
-                                </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => signOut()} className="cursor-pointer text-red-400 hover:bg-red-500/10 focus:bg-red-500/10">
-                                    <LogOut className="mr-2 h-4 w-4" />
-                                    <span>Log out</span>
-                                </DropdownMenuItem>
-                            </DropdownMenuContent>
-                        </DropdownMenu>
-                    ) : (
-                        <Link href="/login">
-                            <Button size="sm" className="rounded-full px-4 h-8 text-xs font-semibold bg-white text-black hover:bg-gray-200">
-                                Login
-                            </Button>
-                        </Link>
-                    )}
+                    <Link href="/login">
+                        <Button size="sm" className="rounded-full px-4 h-8 text-xs font-semibold bg-white text-black hover:bg-gray-200">
+                            Login
+                        </Button>
+                    </Link>
                 </div>
 
                 {/* Mobile Menu Toggle */}
@@ -140,23 +97,9 @@ export default function Navbar() {
                                 </Link>
                             )
                         })}
-                        {user ? (
-                            <>
-                                <div className="h-px bg-white/10 my-2" />
-                                <Link href="/profile" onClick={() => setIsOpen(false)} className="px-4 py-3 rounded-xl hover:bg-white/5 flex items-center gap-3 text-white">
-                                    <UserIcon className="w-5 h-5" />
-                                    Profile
-                                </Link>
-                                <button onClick={() => { signOut(); setIsOpen(false); }} className="w-full text-left px-4 py-3 rounded-xl hover:bg-red-500/10 flex items-center gap-3 text-red-400">
-                                    <LogOut className="w-5 h-5" />
-                                    Log Out
-                                </button>
-                            </>
-                        ) : (
-                            <Link href="/login" onClick={() => setIsOpen(false)} className="w-full">
-                                <Button className="w-full bg-white text-black">Login</Button>
-                            </Link>
-                        )}
+                        <Link href="/login" onClick={() => setIsOpen(false)} className="w-full">
+                            <Button className="w-full bg-white text-black">Login</Button>
+                        </Link>
                     </div>
                 </motion.div>
             )}

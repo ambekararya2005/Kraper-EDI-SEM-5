@@ -1,9 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { useAuth } from '@/lib/context/AuthContext';
-import { supabase } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { User, FileText, Clock, ExternalLink, Sparkles } from 'lucide-react';
@@ -11,48 +9,9 @@ import Link from 'next/link';
 
 
 export default function ProfilePage() {
-    const { user } = useAuth();
-    const [projects, setProjects] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
-        async function fetchProjects() {
-            if (!user) return;
-            try {
-                // Fetch from Supabase "projects" table
-                const { data, error } = await supabase
-                    .from('projects')
-                    .select('*')
-                    .eq('user_id', user.uid)
-                    .order('created_at', { ascending: false })
-                    .limit(5);
-
-                if (data && data.length > 0) {
-                    setProjects(data);
-                } else {
-                    setProjects([]); // Explicitly empty if no real data
-                }
-            } catch (err) {
-                console.error("Failed to fetch projects", err);
-                // No mock fallback
-            } finally {
-                setLoading(false);
-            }
-        }
-
-        fetchProjects();
-    }, [user]);
-
-    if (!user) {
-        return (
-            <div className="min-h-screen flex items-center justify-center p-6">
-                <div className="text-center">
-                    <h1 className="text-2xl font-bold mb-4">Please Log In</h1>
-                    <Link href="/login"><Button>Go to Login</Button></Link>
-                </div>
-            </div>
-        )
-    }
+    // TODO(supabase): load profile from Supabase auth session
+    const [projects] = useState<any[]>([]);
+    const [loading] = useState(false);
 
     return (
         <div className="min-h-screen pt-32 pb-20 px-6 max-w-7xl mx-auto">
@@ -69,16 +28,12 @@ export default function ProfilePage() {
                         <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-purple-500/10 pointer-events-none" />
                         <CardContent className="p-8 flex flex-col items-center text-center relative z-10">
                             <div className="w-24 h-24 rounded-full bg-gradient-to-tr from-indigo-500 to-pink-500 p-1 mb-4 shadow-xl">
-                                {user.photoURL ? (
-                                    <img src={user.photoURL} alt="Profile" className="w-full h-full rounded-full object-cover border-2 border-black" />
-                                ) : (
-                                    <div className="w-full h-full rounded-full bg-black flex items-center justify-center">
-                                        <User className="w-10 h-10 text-white" />
-                                    </div>
-                                )}
+                                <div className="w-full h-full rounded-full bg-black flex items-center justify-center">
+                                    <User className="w-10 h-10 text-white" />
+                                </div>
                             </div>
-                            <h2 className="text-2xl font-bold text-white mb-1">{user.displayName || 'Research Scholar'}</h2>
-                            <p className="text-gray-400 text-sm mb-6">{user.email}</p>
+                            <h2 className="text-2xl font-bold text-white mb-1">Research Scholar</h2>
+                            <p className="text-gray-400 text-sm mb-6">Not signed in</p>
 
                             <div className="w-full grid grid-cols-2 gap-4 text-left">
                                 <div className="p-3 rounded-lg bg-black/20 border border-white/5">

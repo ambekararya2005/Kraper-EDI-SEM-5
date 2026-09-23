@@ -1,7 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { useAuth } from '@/lib/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,21 +9,11 @@ import { FileText, ArrowRight, Loader2, Github } from 'lucide-react';
 import Link from 'next/link';
 
 export default function LoginPage() {
-    const { signInWithGoogle } = useAuth();
-    const [isLoading, setIsLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [isLoading] = useState(false);
+    const [error] = useState<string | null>(null);
 
-    const handleGoogleLogin = async () => {
-        try {
-            setIsLoading(true);
-            setError(null);
-            await signInWithGoogle();
-        } catch (err: any) {
-            console.error(err);
-            setError(err.message || "Failed to sign in. Please try again.");
-        } finally {
-            setIsLoading(false);
-        }
+    const handleGoogleLogin = () => {
+        // TODO(supabase): wire Supabase auth sign-in
     };
 
     return (

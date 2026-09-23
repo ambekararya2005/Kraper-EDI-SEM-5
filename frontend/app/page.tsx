@@ -2,14 +2,11 @@
 
 import { motion } from "framer-motion";
 import Link from "next/link";
-import { ArrowRight, Sparkles, Zap, Shield, ChevronRight, LogIn } from "lucide-react";
+import { Sparkles, Zap, Shield, ChevronRight, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useAuth } from "@/lib/context/AuthContext";
 import Background from "@/components/ui/Background";
 
 export default function Home() {
-  const { user, loading } = useAuth();
-
   return (
     <div className="min-h-[calc(100vh-6rem)] flex flex-col items-center justify-center relative overflow-hidden">
 
@@ -54,49 +51,26 @@ export default function Home() {
           The future of academic writing is here.
         </motion.p>
 
-        {/* CTA Buttons - Conditional Rendering */}
-        {!loading && (
-          <motion.div
-            initial={{ opacity: 0, y: 30 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.8, delay: 0.3 }}
-            className="flex flex-col sm:flex-row gap-4 w-full justify-center z-20 relative"
-          >
-            {user ? (
-              // Logged In View
-              <>
-                <Link href="/dashboard">
-                  <Button size="lg" className="h-14 px-8 rounded-full text-base font-semibold btn-hydra hover:shadow-lg hover:shadow-hydra-purple/40 transition-all group text-black/80">
-                    Go to Dashboard
-                    <ArrowRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />
-                  </Button>
-                </Link>
-                <Link href="/studio/setup">
-                  <Button size="lg" variant="outline" className="h-14 px-8 rounded-full text-base font-semibold border-hydra-lavender/30 hover:bg-hydra-purple/10 transition-all text-white backdrop-blur-sm group">
-                    <Sparkles className="w-4 h-4 mr-2 text-hydra-lavender group-hover:animate-pulse" />
-                    New Project
-                  </Button>
-                </Link>
-              </>
-            ) : (
-              // Guest View
-              <>
-                <Link href="/login">
-                  <Button size="lg" className="h-14 px-8 rounded-full text-base font-semibold btn-hydra hover:shadow-lg hover:shadow-hydra-purple/40 transition-all group text-black/80">
-                    Get Started
-                    <ChevronRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />
-                  </Button>
-                </Link>
-                <Link href="/login">
-                  <Button size="lg" variant="outline" className="h-14 px-8 rounded-full text-base font-semibold border-hydra-lavender/30 hover:bg-hydra-purple/10 transition-all text-white backdrop-blur-sm">
-                    <LogIn className="w-4 h-4 mr-2" />
-                    Sign In
-                  </Button>
-                </Link>
-              </>
-            )}
-          </motion.div>
-        )}
+        {/* CTA Buttons */}
+        <motion.div
+          initial={{ opacity: 0, y: 30 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.8, delay: 0.3 }}
+          className="flex flex-col sm:flex-row gap-4 w-full justify-center z-20 relative"
+        >
+          <Link href="/login">
+            <Button size="lg" className="h-14 px-8 rounded-full text-base font-semibold btn-hydra hover:shadow-lg hover:shadow-hydra-purple/40 transition-all group text-black/80">
+              Get Started
+              <ChevronRight className="w-4 h-4 ml-2 group-hover:translate-x-1 transition-transform" />
+            </Button>
+          </Link>
+          <Link href="/login">
+            <Button size="lg" variant="outline" className="h-14 px-8 rounded-full text-base font-semibold border-hydra-lavender/30 hover:bg-hydra-purple/10 transition-all text-white backdrop-blur-sm">
+              <LogIn className="w-4 h-4 mr-2" />
+              Sign In
+            </Button>
+          </Link>
+        </motion.div>
 
         {/* Features Grid (Minimal) */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-32 w-full max-w-5xl text-left relative z-20">

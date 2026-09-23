@@ -4,13 +4,10 @@ import { useEffect, useState, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { usePaperStore } from '@/lib/store/paperStore';
 import { paperApi } from '@/lib/api/client';
-import { supabase } from '@/lib/supabase';
-import { useAuth } from '@/lib/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Sparkles, Download, FileText, ChevronLeft, LogOut, Code, Eye, Terminal, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
-import ProtectedRoute from '@/components/layout/ProtectedRoute';
 import pdfMake from "pdfmake/build/pdfmake";
 import pdfFonts from "pdfmake/build/vfs_fonts";
 
@@ -40,7 +37,6 @@ const Editor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
 export default function WorkspacePage() {
     const router = useRouter();
-    const { user } = useAuth();
     const { inputs, generatedSections, setGeneratedSections, formattingMode, setFormattingMode, isGenerating, setIsGenerating, setError, error } = usePaperStore();
 
     // Explicit Order for Visual Display
@@ -149,22 +145,7 @@ export default function WorkspacePage() {
             if (response.success) {
                 setGeneratedSections(response.data.generated_text);
 
-                // Save to Supabase
-                if (user) {
-                    try {
-                        await supabase.from('projects').insert({
-                            user_id: user.uid,
-                            title: inputs.research_topic || 'Untitled Paper',
-                            domain: inputs.domain || 'Research',
-                            content: response.data.generated_text,
-                            inputs: inputs,
-                            status: 'Draft'
-                        });
-                        console.log("Project saved to Supabase");
-                    } catch (err) {
-                        console.error("Failed to auto-save project", err);
-                    }
-                }
+                // TODO(supabase): persist generated paper for the signed-in user
             }
         } catch (error: any) {
             console.error('Generation error:', error);
@@ -391,7 +372,6 @@ ${authorBlock}
 
 
     return (
-        <ProtectedRoute>
             <div className="h-screen flex flex-col bg-void text-starlight overflow-hidden">
                 {/* ... (Header remains same) ... */}
 
@@ -658,6 +638,5 @@ ${authorBlock}
                     </div>
                 </div>
             </div >
-        </ProtectedRoute >
     );
 }
