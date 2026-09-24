@@ -10,6 +10,14 @@ the tab mid-stream does not stop it: every section is still generated and saved.
 Each section is upserted the moment it completes, so a failure (or a killed
 process) keeps every section finished before it.
 
+References are not generated. Before the sections run, the corpus chunks
+retrieved for this paper plus a literature search become a numbered registry
+of real sources (core/citations.py); each section may only cite what it was
+shown. After the last section, the [n] markers are reconciled (invalid ones
+stripped, the rest renumbered in order of first citation), the affected
+sections are re-saved, and the cited sources are resolved into IEEE
+references in paper_references.
+
 Events on the queue, as (name, data):
   start    {paper_id, total}
   section  {section_key, heading, status, completed, total, content | error}
@@ -22,10 +30,12 @@ import queue
 import threading
 import time
 
-from config.sections import SECTION_ORDER, SECTIONS
-from core import db
+from collections import Counter
+
+from config.sections import SECTION_ORDER, SECTIONS, SECTIONS_BY_KEY
+from core import citations, db
 from core.input_expansion import expand_questionnaire, is_new_format, merge_for_generation
-from core.rag_pipeline import MAX_WORKERS, build_front_matter, summarize_sources
+from core.rag_pipeline import MAX_WORKERS, PRIOR_SECTION_CHARS, build_front_matter, summarize_sources
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +135,62 @@ class GenerationRun:
             return f'section generated but not saved: {e}'
         return None
 
+    def _references(self, texts, registry, completed):
+        """
+        Reconcile citation markers, save the renumbered sections and the
+        reference list. Returns (citation_stats, error). Mutates `texts`.
+        """
+        started = time.monotonic()
+        section = SECTIONS_BY_KEY['references']
+        try:
+            new_texts, cited, stats = citations.reconcile(texts, registry, PRIOR_SECTION_CHARS)
+            for key, text in new_texts.items():
+                if text != texts[key]:
+                    db.update_section_content(self.user_id, self.paper_id, key, text)
+            texts.update(new_texts)
+
+            rows = citations.build_reference_rows(cited)
+            db.replace_paper_references(self.user_id, self.paper_id, rows)
+            content = citations.references_text(rows)
+            db.upsert_section(
+                self.user_id, self.paper_id, section.key, section.heading, SECTION_ORDER[section.key],
+                content=content, status='generated', model=None, provider=None, tokens_used=None,
+            )
+            texts[section.key] = content
+
+            stats.update(
+                registry=registry.summary(),
+                references=len(rows),
+                verified=sum(r['is_verified'] for r in rows),
+                by_source=dict(Counter(r['source'] for r in rows)),
+            )
+            logger.info("Paper %s citations: %s", self.paper_id, stats)
+            db.log_generation_event(self.user_id, self.paper_id, 'reference_lookup', None, None, None,
+                                    None, None, _elapsed_ms(started), True, None)
+            self._emit('section', {
+                'section_key': section.key, 'heading': section.heading, 'status': 'generated',
+                'completed': completed, 'total': TOTAL_SECTIONS, 'content': content,
+                'citations': stats,
+            })
+            return stats, None
+        except Exception as e:
+            logger.exception("Building references for paper %s failed", self.paper_id)
+            db.log_generation_event(self.user_id, self.paper_id, 'reference_lookup', None, None, None,
+                                    None, None, _elapsed_ms(started), False, str(e))
+            try:
+                db.upsert_section(
+                    self.user_id, self.paper_id, section.key, section.heading, SECTION_ORDER[section.key],
+                    content=None, status='failed', model=None, provider=None, tokens_used=None,
+                    generation_error=str(e),
+                )
+            except Exception:
+                logger.exception("Could not mark references failed for paper %s", self.paper_id)
+            self._emit('section', {
+                'section_key': section.key, 'heading': section.heading, 'status': 'failed',
+                'completed': completed, 'total': TOTAL_SECTIONS, 'error': str(e),
+            })
+            return None, e
+
     def _run(self):
         started = time.monotonic()
         try:
@@ -134,8 +200,13 @@ class GenerationRun:
 
             questionnaire, expansion = self._expand(self.questionnaire)
 
+            # Everything citable, numbered once for the whole paper.
+            retrieved = self.pipeline.retrieve_all(questionnaire)
+            literature = citations.search_literature(questionnaire, relevance=self.pipeline.relevance)
+            registry = citations.Registry(retrieved, literature)
+
             outcomes, texts, failed = [], {}, []
-            for outcome in self.pipeline.generate_sections(questionnaire):
+            for outcome in self.pipeline.generate_sections(questionnaire, retrieved, registry):
                 outcomes.append(outcome)
                 save_error = self._persist(outcome)
                 key = outcome.section.key
@@ -154,6 +225,10 @@ class GenerationRun:
                     event['error'] = str(outcome.error) if outcome.error else save_error
                 self._emit('section', event)
 
+            citation_stats, ref_error = self._references(texts, registry, len(outcomes) + 1)
+            if ref_error:
+                failed.append('references')
+
             retrieved_chunks, sources, section_sources = summarize_sources(outcomes)
             metadata = {
                 'model': self.model,
@@ -165,6 +240,7 @@ class GenerationRun:
                 'processing_time_ms': _elapsed_ms(started),
                 'max_workers': MAX_WORKERS,
                 'failed_sections': failed,
+                'citations': citation_stats,
             }
             db.set_generation_metadata(self.user_id, self.paper_id, metadata)
 

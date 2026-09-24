@@ -40,9 +40,15 @@ PRIOR_SECTION_CHARS = 2000
 # The embedder truncates at 256 tokens; longer queries only dilute.
 MAX_QUERY_CHARS = 1000
 
-NO_CONTEXT = ("NO_RETRIEVED_CONTEXT. The user's research topic was not found in the local database. "
-              "You MUST generate the content based entirely on your internal academic knowledge. "
-              "Maintain strict IEEE formatting and professional tone as if you had access to sources.")
+# FAISS returns its top-k whatever they are, so chunks further than this
+# (squared L2 on unit vectors, = 2 - 2*cosine) are dropped as unrelated.
+# Calibrated on the 82-paper corpus: on-topic hits 0.43-0.85, off-topic
+# queries (supply chain, inventory, crop yield) 0.975-1.45.
+MAX_DISTANCE = 0.9
+
+NO_CONTEXT = ("No excerpts from the local paper corpus matched this section. Write from general "
+              "academic knowledge, and do not attribute any statement to a source that is not "
+              "in the citable list.")
 
 
 @dataclass
@@ -158,35 +164,69 @@ class RAGPipeline:
 
     def retrieve_for_section(self, questionnaire, section, top_k=TOP_K):
         """
-        Returns (context_text, sources) for one section. Each chunk in the
-        context is labelled with its paper title and page.
+        Chunks relevant to one section: [{source, page, title, text, distance}].
+        Empty when nothing in the corpus is close enough (see MAX_DISTANCE).
         """
-        if not self.vectorstore:
-            return NO_CONTEXT, []
+        if not self.vectorstore or not section.llm:
+            return []
 
         query = self.section_query(questionnaire, section)
         try:
-            docs = self.vectorstore.similarity_search(query, k=top_k)
+            hits = self.vectorstore.similarity_search_with_score(query, k=top_k)
         except Exception as e:
             logger.warning("Vector search error for %s: %s", section.key, e)
-            docs = []
+            return []
 
-        if not docs:
-            return NO_CONTEXT, []
+        chunks = []
+        for doc, distance in hits:
+            if distance <= MAX_DISTANCE:
+                chunks.append({**_source_of(doc), 'text': doc.page_content, 'distance': round(float(distance), 3)})
+        return chunks
 
-        blocks, sources = [], []
-        for doc in docs:
-            src = _source_of(doc)
-            sources.append(src)
-            label = src['title'] or src['source']
-            blocks.append(f"[Excerpt from \"{label}\", p. {src['page']}]\n{doc.page_content}")
-        return "\n\n---\n\n".join(blocks), sources
+    def retrieve_all(self, questionnaire):
+        """Per-section retrieval for the whole paper. Cheap and local."""
+        retrieved = {s.key: self.retrieve_for_section(questionnaire, s) for s in SECTIONS}
+        logger.info("Retrieved %d relevant chunks across %d sections",
+                    sum(len(c) for c in retrieved.values()), sum(1 for c in retrieved.values() if c))
+        return retrieved
+
+    def relevance(self, query, texts):
+        """Cosine similarity of each text to the query (the embeddings are unit length)."""
+        q = self.embeddings.embed_query(query)
+        return [sum(a * b for a, b in zip(q, d)) for d in self.embeddings.embed_documents(texts)]
+
+    @staticmethod
+    def section_context(section, chunks, registry):
+        """Corpus excerpts, each labelled with the citation number of its paper."""
+        if not chunks:
+            return NO_CONTEXT
+        blocks = []
+        for chunk in chunks:
+            number = registry.number_for_file(chunk['source'])
+            label = chunk['title'] or chunk['source']
+            blocks.append(f"[{number}] Excerpt from \"{label}\", p. {chunk['page']}:\n{chunk['text']}")
+        return "\n\n---\n\n".join(blocks)
+
+    @staticmethod
+    def citation_rules(section, registry):
+        if not section.cites:
+            return "Do not include any citation markers in this section."
+        allowed = sorted(registry.shown.get(section.key, ()))
+        if not allowed:
+            return ("No citable sources are available for this section: do not include any [n] citation "
+                    "markers, author-year citations or reference list.")
+        numbers = ', '.join(f'[{n}]' for n in allowed)
+        return (f"CITATIONS: the only sources you may cite are {numbers}. Cite one as [n] only for a statement "
+                "its excerpt or abstract above supports; write a statement without a citation when none fits. "
+                "Never invent citations, reference numbers, authors or publication details, and do not write "
+                "a reference list.")
 
     # -------------------------------------------------------------- generation
 
-    def _generate_one(self, questionnaire, section, context, sources, prior_sections):
+    def _generate_one(self, questionnaire, section, context, sources, prior_sections, literature, rules):
         """One section's LLM call. Never raises: failures come back in the outcome."""
-        user_prompt = build_generation_prompt(questionnaire, context, section.heading, prior_sections)
+        user_prompt = build_generation_prompt(questionnaire, context, section.heading, prior_sections,
+                                              literature=literature, citation_rules=rules)
         started = time.monotonic()
         try:
             result = self.llm_client.complete(
@@ -200,34 +240,38 @@ class RAGPipeline:
             result, error = None, e
         return SectionOutcome(section, result, error, int((time.monotonic() - started) * 1000), sources)
 
-    def generate_sections(self, questionnaire):
+    def generate_sections(self, questionnaire, retrieved, registry):
         """
-        Generate every section, yielding a SectionOutcome as each one finishes.
+        Generate every LLM-written section, yielding a SectionOutcome as each
+        one finishes. `retrieved` comes from retrieve_all(); `registry`
+        (core/citations.py) numbers the sources each section may cite.
 
         Stage 1 sections run in parallel (MAX_WORKERS at a time); stage 2 starts
-        once stage 1 is done and sees the stage-1 text it lists in `prior`;
-        references run last. A failed section is yielded with its error and the
-        run continues, so the caller can keep everything that succeeded.
+        once stage 1 is done and sees the stage-1 text it lists in `prior`.
+        References are not generated here. A failed section is yielded with its
+        error and the run continues, so the caller can keep everything that
+        succeeded.
         """
         logger.info("Starting full paper generation")
-
-        # Retrieval is cheap and local: do all of it up front, on this thread.
-        retrieved = {s.key: self.retrieve_for_section(questionnaire, s) for s in SECTIONS}
-        logger.info("Retrieved context for %d sections (%d chunks)",
-                    len(retrieved), sum(len(src) for _, src in retrieved.values()))
+        literature = registry.literature_block()
 
         written = {}
         pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix='section')
         try:
             for stage in STAGES:
                 futures = []
-                for section in (s for s in SECTIONS if s.stage == stage):
-                    context, sources = retrieved[section.key]
+                for section in (s for s in SECTIONS if s.stage == stage and s.llm):
+                    chunks = retrieved.get(section.key, [])
+                    sources = [{k: c[k] for k in ('source', 'page', 'title')} for c in chunks]
                     prior = {
                         SECTIONS_BY_KEY[k].heading: written[k][:PRIOR_SECTION_CHARS]
                         for k in section.prior if k in written
                     }
-                    futures.append(pool.submit(self._generate_one, questionnaire, section, context, sources, prior))
+                    futures.append(pool.submit(
+                        self._generate_one, questionnaire, section,
+                        self.section_context(section, chunks, registry), sources, prior,
+                        literature if section.cites else None, self.citation_rules(section, registry),
+                    ))
 
                 for future in as_completed(futures):
                     outcome = future.result()

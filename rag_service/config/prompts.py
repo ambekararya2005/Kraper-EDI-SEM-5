@@ -15,7 +15,7 @@ SYSTEM_PROMPT = """You are an expert academic research paper writer specializing
 STRICT GUIDELINES:
 1. Write in THIRD PERSON ONLY (never use "I", "we", "our")
 2. Use FORMAL ACADEMIC LANGUAGE (no casual expressions)
-3. Follow IEEE citation style conventions ([1], [2])
+3. Cite ONLY the numbered sources supplied in the prompt, as [n], and only for statements they support. Never invent a citation, reference number, author or publication
 4. Use PASSIVE VOICE where appropriate
 5. Be CONCISE and TECHNICAL
 6. NEVER fabricate experimental results - use the provided data
@@ -66,15 +66,6 @@ TASK: Write the Introduction section.
 3. Motivation: Why this matters ('Problem Importance')
 4. Contributions: List the key contributions clearly ('Key Contribution', 'Objectives')
 5. Paper Structure: Brief roadmap
-""",
-
-        "Literature Review": """
-TASK: Write the Literature Review.
-- Synthesize the provided 'Related Approaches'.
-- Group similar methods together.
-- Discuss their strengths and weaknesses ('Prior Limitations').
-- Focus on concepts, not just listing papers.
-- Use widely recognized citation placeholders like [1], [2].
 """,
 
         "Related Work": """
@@ -147,14 +138,9 @@ TASK: Generate 5-7 IEEE-style Keywords or Index Terms.
 - Format: Comma-separated list.
 - Example: Deep Learning, Time Series Analysis, Supply Chain, Decision Support Systems.
 """,
-
-        "References": """
-TASK: Generate a robust placeholder Reference list.
-- Generate 5-10 realistic-looking citation placeholders based on the provided research context/domain.
-- Format: IEEE Style (e.g., [1] J. Doe, "Title," Journal, Year.)
-- These do not need to be real papers, but should look academically correct for the domain.
-"""
     }
+    # No "References" prompt: the reference list is never written by the model.
+    # core/citations.py builds it from the real sources the sections cited.
 
     return prompts.get(section_name, "Write this section following IEEE standards.")
 
@@ -172,15 +158,28 @@ def _field(questionnaire, key):
     return str(value).strip()
 
 
-def build_generation_prompt(questionnaire, retrieved_context, section, prior_sections=None):
+def build_generation_prompt(questionnaire, retrieved_context, section, prior_sections=None,
+                            literature=None, citation_rules=None):
     """
     Constructs the prompt for a specific section.
 
+    retrieved_context: corpus excerpts, each labelled with its citation number.
     prior_sections: optional {heading: text} of already-written sections this
-    one should stay consistent with (stage-2 sections read stage-1 output).
+        one should stay consistent with (stage-2 sections read stage-1 output).
+    literature: optional numbered list of real published works (title + abstract).
+    citation_rules: which [n] this section may use (see core/rag_pipeline.py).
     """
     section_guidelines = get_section_prompt(section)
     q = lambda key: _field(questionnaire, key)
+
+    literature_block = ""
+    if literature:
+        literature_block = f"""
+CITABLE LITERATURE (real published works; cite by their [n] only where their abstract supports the statement):
+{literature}
+
+---
+"""
 
     prior_block = ""
     if prior_sections:
@@ -248,11 +247,11 @@ Ethical Considerations: {q('ethical_considerations')}
 Special Requirements: {q('special_requirements')}
 ---
 
-RETRIEVED CONTEXT (Use for background/style/theory):
+RETRIEVED CONTEXT (excerpts from real papers; the [n] label is that paper's citation number):
 {retrieved_context}
 
 ---
-{prior_block}
+{literature_block}{prior_block}
 SECTION GUIDELINES:
 {section_guidelines}
 
@@ -262,6 +261,7 @@ WRITING INSTRUCTIONS:
 - Maintain flow and academic tone.
 - A field marked "{NOT_PROVIDED}" has no data: do not invent content for it; omit that point or keep it general. Never tell the reader that information was not provided.
 - Follow the author's 'Special Requirements' if any are given.
+- {citation_rules or "Do not include citation markers in this section."}
 - If writing "System Architecture", remember the layout requirements.
 """
     return prompt

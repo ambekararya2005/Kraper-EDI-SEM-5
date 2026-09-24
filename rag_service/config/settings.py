@@ -54,6 +54,15 @@ class Settings(BaseSettings):
     # (its JWKS endpoint then has no usable keys). See core/auth.py.
     SUPABASE_JWT_SECRET: Optional[str] = None
 
+    # --- Citations ---
+    # Contact address sent to OpenAlex and Crossref (User-Agent mailto) so lookups
+    # go through their "polite" pools. Optional, but without it OpenAlex
+    # throttles bursts with 429s.
+    CONTACT_EMAIL: Optional[str] = None
+    # OpenAlex API key (free, https://openalex.org). Without it every request
+    # draws on a tiny daily budget shared by all users of the same IP.
+    OPENALEX_API_KEY: Optional[str] = None
+
     # --- Retrieval ---
     FAISS_INDEX_PATH: Path = Path('data/faiss_index')
     PDF_DIRECTORY: Path = Path('data/pdfs')

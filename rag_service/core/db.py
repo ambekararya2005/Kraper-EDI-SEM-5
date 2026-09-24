@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 PAPER_STATUSES = {'draft', 'generating', 'generated', 'editing', 'submitted', 'published', 'archived'}
 SECTION_STATUSES = {'pending', 'generating', 'generated', 'edited', 'failed'}
 GENERATION_KINDS = {'full_paper', 'section', 'conference_search', 'idea_analysis', 'reference_lookup'}
+REFERENCE_SOURCES = {'faiss_corpus', 'openalex', 'crossref', 'semantic_scholar', 'manual', 'llm_generated'}
 
 # plan_limits column per metered kind; other kinds are unmetered (as in can_generate).
 QUOTA_COLUMNS = {
@@ -156,6 +157,33 @@ def upsert_section(user_id, paper_id, section_key, heading, display_order, conte
     }
     # Ownership verified above; paper_sections has no user_id column.
     _db().table('paper_sections').upsert(row, on_conflict='paper_id,section_key').execute()
+
+
+def update_section_content(user_id, paper_id, section_key, content):
+    """Rewrite one section's text (e.g. after citation renumbering), keeping its provenance."""
+    if section_key not in SECTION_ORDER:
+        raise ValueError(f'unknown section_key {section_key!r}')
+    _require_paper(user_id, paper_id)
+    # Ownership verified above; paper_sections has no user_id column.
+    _db().table('paper_sections').update({'content': content}) \
+        .eq('paper_id', paper_id).eq('section_key', section_key).execute()
+
+
+def replace_paper_references(user_id, paper_id, rows):
+    """
+    Replace the paper's reference list. rows: dicts with position, raw_citation,
+    title, authors, venue, year, doi, url, source, is_verified, verified_at,
+    verification_note. The table's paper_references_verified_needs_id check
+    rejects is_verified without a DOI or URL; that is deliberately not caught.
+    """
+    for row in rows:
+        if row['source'] not in REFERENCE_SOURCES:
+            raise ValueError(f"invalid reference source {row['source']!r}")
+    _require_paper(user_id, paper_id)
+    # Ownership verified above; paper_references has no user_id column.
+    _db().table('paper_references').delete().eq('paper_id', paper_id).execute()
+    if rows:
+        _db().table('paper_references').insert([{**row, 'paper_id': paper_id} for row in rows]).execute()
 
 
 def _update_paper(user_id, paper_id, fields):

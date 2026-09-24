@@ -6,8 +6,6 @@ model all come from config.settings, so every caller talks to the same endpoint.
 """
 
 import logging
-import threading
-import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -17,6 +15,7 @@ from openai import OpenAI
 from tenacity import before_sleep_log, retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from config.settings import settings
+from core.throttle import Throttle
 
 logger = logging.getLogger(__name__)
 
@@ -29,26 +28,7 @@ LLM_TIMEOUT = httpx.Timeout(90.0, connect=10.0)
 # retried, so instead request starts are spaced out process-wide. Calls still
 # overlap; only their start times are staggered.
 MIN_START_INTERVAL = 0.3
-
-
-class _StartGate:
-    """Spaces request start times at least `interval` seconds apart, across threads."""
-
-    def __init__(self, interval):
-        self.interval = interval
-        self._lock = threading.Lock()
-        self._next_at = 0.0
-
-    def wait(self):
-        with self._lock:
-            now = time.monotonic()
-            start_at = max(now, self._next_at)
-            self._next_at = start_at + self.interval
-        if start_at > now:
-            time.sleep(start_at - now)
-
-
-_start_gate = _StartGate(MIN_START_INTERVAL)
+_start_gate = Throttle(MIN_START_INTERVAL)
 
 
 def is_retryable(exc):

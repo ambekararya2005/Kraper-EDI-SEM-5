@@ -9,7 +9,11 @@ the API response and the reader see. display_order is the tuple index (0-11).
 Generation runs in stages (see RAGPipeline.generate_sections):
   1 - depends only on the questionnaire; all run in parallel
   2 - runs after stage 1, with the `prior` stage-1 sections in its prompt
-  3 - references, last and on its own
+  3 - references: not written by the LLM (llm=False). core/citations.py builds
+      it from the sources the other sections actually cited.
+
+`cites` says whether a section may carry [n] citations at all (abstracts and
+keyword lists do not, in IEEE style).
 
 Retrieval is per section: `query_hint` plus the questionnaire fields in
 `query_fields` (most specific first, since the embedder truncates long queries)
@@ -29,16 +33,18 @@ class Section(NamedTuple):
     query_hint: str
     query_fields: tuple
     prior: tuple = ()
+    llm: bool = True
+    cites: bool = True
 
 
 SECTIONS = (
     # Front matter (title/author block is built by hand, not generated)
     Section('abstract', 'Abstract', 800, 1,
             'overview of the problem, method and findings',
-            ('research_topic', 'key_contribution', 'approach_overview', 'domain')),
+            ('research_topic', 'key_contribution', 'approach_overview', 'domain'), cites=False),
     Section('keywords', 'Keywords', 800, 1,
             'key terms and concepts',
-            ('research_topic', 'algorithms', 'domain')),
+            ('research_topic', 'algorithms', 'domain'), cites=False),
 
     # Main body
     Section('introduction', 'Introduction', 1500, 1,
@@ -73,9 +79,7 @@ SECTIONS = (
             prior=('abstract', 'introduction', 'methodology')),
 
     # Back matter
-    Section('references', 'References', 800, 3,
-            'foundational and closely related publications',
-            ('related_approaches', 'algorithms', 'research_topic', 'domain')),
+    Section('references', 'References', 0, 3, '', (), llm=False, cites=False),
 )
 
 SECTION_KEYS = tuple(s.key for s in SECTIONS)
