@@ -33,6 +33,7 @@ if (pdfFonts.pdfMake) {
     pdfMake.vfs = pdfFonts;
 }
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
+import { isAxiosError } from 'axios';
 import { saveAs } from 'file-saver';
 import { Play, FileText as FileTextIcon, Image as ImageIcon } from 'lucide-react';
 
@@ -41,7 +42,7 @@ const Editor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
 export default function WorkspacePage() {
     const router = useRouter();
-    const { inputs, generatedSections, setGeneratedSections, formattingMode, setFormattingMode, isGenerating, setIsGenerating, setError, error, expansion, setExpansion, questionnaireId, setQuestionnaireId } = usePaperStore();
+    const { inputs, generatedSections, setGeneratedSections, formattingMode, setFormattingMode, isGenerating, setIsGenerating, setError, error, expansion, setExpansion, questionnaireId, setQuestionnaireId, paperId, setPaperId } = usePaperStore();
     const [isExpanding, setIsExpanding] = useState(false);
     const [reviewing, setReviewing] = useState(false);
 
@@ -66,18 +67,29 @@ export default function WorkspacePage() {
     // This prevents the visual preview update from overwriting the editor content
     const isRecompiling = useRef(false);
 
-    // Sync editor content when generatedSections changes
+    // Load the server-rendered LaTeX whenever a paper is (re)generated or the
+    // format changes. The backend is the only place LaTeX is built.
     useEffect(() => {
-        if (Object.keys(generatedSections).length > 0) {
-            // If we are recompiling, we DON'T want to overwrite the editor
-            // because the editor IS the source of truth right now.
-            if (isRecompiling.current) {
-                isRecompiling.current = false;
-                return;
-            }
-            setEditorContent(generateLatexSource());
+        if (Object.keys(generatedSections).length === 0) return;
+        // If we are recompiling, we DON'T want to overwrite the editor
+        // because the editor IS the source of truth right now.
+        if (isRecompiling.current) {
+            isRecompiling.current = false;
+            return;
         }
-    }, [generatedSections]);
+        if (!paperId) return;
+        let cancelled = false;
+        paperApi.formatPaper(paperId, formattingMode.toUpperCase())
+            .then((res) => { if (!cancelled) setEditorContent(res.latex); })
+            .catch((err: unknown) => {
+                if (cancelled) return;
+                const message = isAxiosError(err)
+                    ? err.response?.data?.message || err.message
+                    : err instanceof Error ? err.message : 'Could not load LaTeX';
+                setEditorContent(`% ${message}`);
+            });
+        return () => { cancelled = true; };
+    }, [generatedSections, paperId, formattingMode]);
 
 
 
@@ -161,9 +173,9 @@ export default function WorkspacePage() {
             setGenerationProgress(100);
 
             if (response.success) {
+                // Saved server-side by /generate; the id is what formatting needs.
+                setPaperId(response.data.paper_id ?? null);
                 setGeneratedSections(response.data.generated_text);
-
-                // TODO(supabase): persist generated paper for the signed-in user
             }
         } catch (error: any) {
             console.error('Generation error:', error);
@@ -182,97 +194,6 @@ export default function WorkspacePage() {
         a.click();
     };
 
-
-    // Helper to escape special LaTeX characters
-    const escapeLatex = (text: string) => {
-        return text
-            .replace(/\\/g, '\\textbackslash{}')
-            .replace(/\{/g, '\\{')
-            .replace(/\}/g, '\\}')
-            .replace(/\$/g, '\\$')
-            .replace(/&/g, '\\&')
-            .replace(/#/g, '\\#')
-            .replace(/\^/g, '\\textasciicircum{}')
-            .replace(/_/g, '\\_')
-            .replace(/%/g, '\\%')
-            .replace(/~/g, '\\textasciitilde{}');
-    };
-
-    // Helper to convert Markdown-ish content to LaTeX
-    const mdToLatex = (text: string) => {
-        let latex = escapeLatex(text);
-        // Bold (**text**) -> \textbf{text}
-        latex = latex.replace(/\\ \*\* (.*?) \\ \*\*/g, '\\textbf{$1}'); // excessive escaping due to escapeLatex
-        // Actually, better to do md replace BEFORE escaping, or careful manual handling.
-        // Let's use a simpler approach: plain text with basic sections for now to avoid breaking math.
-        // Reverting to direct text injection for content, but wrapped in sections.
-        return text;
-    };
-
-    // Generate Full LaTeX Source
-    const generateLatexSource = () => {
-        if (!generatedSections || Object.keys(generatedSections).length === 0) return '';
-
-        const authorBlock = (inputs.authors || []).map((auth: any) =>
-            `\\IEEEauthorblockN{${auth.name}}\n\\IEEEauthorblockA{\\textit{${auth.department}} \\\\\n\\textit{${auth.institution}} \\\\\n${auth.email}}`
-        ).join('\n\\and\n');
-
-        let latex = `\\documentclass[conference]{IEEEtran}
-\\usepackage{cite}
-\\usepackage{amsmath,amssymb,amsfonts}
-\\usepackage{algorithmic}
-\\usepackage{graphicx}
-\\usepackage{textcomp}
-\\usepackage{xcolor}
-
-\\begin{document}
-
-\\title{${inputs.research_topic || 'Untitled Paper'}}
-
-\\author{
-${authorBlock}
-}
-
-\\maketitle
-
-`;
-
-        // Order of sections (same as pipeline)
-        const sectionOrder = [
-            "Abstract", "Keywords", "Introduction", "Related Work",
-            "Problem Formulation", "Methodology", "Experimental Setup",
-            "Results and Discussion", "System Architecture",
-            "Limitations and Future Scope", "Conclusion", "References"
-        ];
-
-        Object.entries(generatedSections).forEach(([key, content]) => {
-            // Basic Markdown cleanup for LaTeX
-            let cleanContent = (content as string)
-                .replace(/\*\*(.*?)\*\*/g, "\\textbf{$1}") // Bold
-                .replace(/\*(.*?)\*/g, "\\textit{$1}")     // Italic
-                .replace(/^# (.*)/gm, "\\section{$1}")      // H1
-                .replace(/^## (.*)/gm, "\\subsection{$1}")  // H2
-                .replace(/^### (.*)/gm, "\\subsubsection{$1}") // H3
-                .replace(/`/g, "")   // Remove backticks
-                .replace(/_/g, "\\_"); // Escape underscores
-
-            if (key === 'Abstract') {
-                latex += `\\begin{abstract}\n${cleanContent}\n\\end{abstract}\n\n`;
-            } else if (key === 'Keywords') {
-                latex += `\\begin{IEEEkeywords}\n${cleanContent}\n\\end{IEEEkeywords}\n\n`;
-            } else if (key === 'References') {
-                // Heuristic to detect bib items or list
-                latex += `\\section{References}\n${cleanContent}\n\n`;
-            } else {
-                latex += `\\section{${key}}\n${cleanContent}\n\n`;
-            }
-        });
-
-        latex += "\\end{document}";
-        return latex;
-    };
-
-    const latexSource = generateLatexSource();
 
     // Recompile: Parse simple LaTeX back to sections
     const handleRecompile = () => {

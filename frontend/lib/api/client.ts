@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { QuestionnaireInputs, GenerationResponse, ExpandedFields, ExpansionResult } from '@/lib/types';
+import type { QuestionnaireInputs, GenerationResponse, ExpandedFields, ExpansionResult, FormatResponse } from '@/lib/types';
 import type { FormAnswers } from '@/lib/studio/questionnaire';
 import { createClient } from '@/lib/supabase/client';
 
@@ -52,9 +52,19 @@ export const paperApi = {
             success: true,
             data: {
                 generated_text: response.data.paper_sections,
-                metadata: response.data.metadata
+                metadata: response.data.metadata,
+                paper_id: response.data.paper_id,
             }
         };
+    },
+
+    /**
+     * Server-rendered LaTeX for a saved paper. The backend is the single source
+     * of truth for formatting; the editor never builds LaTeX itself.
+     */
+    formatPaper: async (paperId: string, mode?: string): Promise<FormatResponse> => {
+        const response = await apiClient.post(`/papers/${paperId}/format`, mode ? { mode } : {});
+        return response.data;
     },
 
     /**

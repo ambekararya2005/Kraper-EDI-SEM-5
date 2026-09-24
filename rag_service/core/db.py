@@ -169,6 +169,61 @@ def update_section_content(user_id, paper_id, section_key, content):
         .eq('paper_id', paper_id).eq('section_key', section_key).execute()
 
 
+def load_paper_bundle(user_id, paper_id):
+    """
+    The paper and all its child rows, for formatting. The paper is looked up by
+    id AND user_id; child tables (no user_id column) are read only after that.
+    Raises PaperNotFound for a missing or someone else's paper.
+    """
+    _require_user_id(user_id)
+    res = (
+        _db().table('papers')
+        .select('id,title,domain,research_topic,formatting_mode,status')
+        .eq('id', paper_id).eq('user_id', user_id).limit(1).execute()
+    )
+    if not res.data:
+        raise PaperNotFound(paper_id)
+    paper = res.data[0]
+
+    def rows(table, columns, order):
+        return _db().table(table).select(columns).eq('paper_id', paper_id).order(order).execute().data or []
+
+    return {
+        'paper': paper,
+        'authors': rows('paper_authors', 'position,name,email,department,institution,orcid,is_corresponding', 'position'),
+        'sections': rows('paper_sections', 'id,section_key,heading,display_order,content,latex_content,status', 'display_order'),
+        'references': rows('paper_references', 'position,raw_citation,title,doi,url,source,is_verified', 'position'),
+        'assets': rows('paper_assets', 'id,section_id,storage_path,file_name,mime_type,label,caption,display_order,created_at',
+                       'display_order'),
+    }
+
+
+def update_section_latex(user_id, paper_id, section_key, latex):
+    """Store the server-rendered LaTeX for one section (what the editor loads)."""
+    if section_key not in SECTION_ORDER:
+        raise ValueError(f'unknown section_key {section_key!r}')
+    _require_paper(user_id, paper_id)
+    # Ownership verified above; paper_sections has no user_id column.
+    _db().table('paper_sections').update({'latex_content': latex}) \
+        .eq('paper_id', paper_id).eq('section_key', section_key).execute()
+
+
+ASSET_BUCKET = 'paper-assets'
+
+
+def signed_asset_url(user_id, storage_path, expires_in=3600):
+    """
+    Short-lived download URL for an uploaded figure. The service role could sign
+    any object, so the path must sit in the caller's own folder
+    (<user_id>/<paper_id>/<file>, per the bucket policy).
+    """
+    path = storage_path[len(ASSET_BUCKET) + 1:] if storage_path.startswith(ASSET_BUCKET + '/') else storage_path
+    if path.split('/', 1)[0] != user_id:
+        raise PermissionError(f'asset path {storage_path!r} is outside the user folder')
+    result = _db().storage.from_(ASSET_BUCKET).create_signed_url(path, expires_in)
+    return result.get('signedURL') or result.get('signedUrl')
+
+
 def replace_paper_references(user_id, paper_id, rows):
     """
     Replace the paper's reference list. rows: dicts with position, raw_citation,

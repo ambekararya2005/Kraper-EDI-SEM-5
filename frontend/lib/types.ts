@@ -84,7 +84,16 @@ export interface GenerationResponse {
     data: {
         generated_text: GeneratedPaper;
         metadata: PaperMetadata;
+        paper_id?: string;
     };
+}
+
+// POST /papers/<id>/format: the server-rendered LaTeX (single source of truth).
+export interface FormatResponse {
+    latex: string;
+    mode: string;
+    figures: { latex_path: string; file_name: string; url: string | null }[];
+    warnings: string[];
 }
 
 export type FormattingMode = 'IEEE' | 'Springer';

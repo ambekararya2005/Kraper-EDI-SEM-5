@@ -14,6 +14,7 @@ import json
 import logging
 import sys
 import time
+import uuid
 
 from config.log import configure_logging
 
@@ -25,7 +26,7 @@ from flask import Flask, Response, g, request, jsonify
 from flask_cors import CORS
 
 from config.settings import settings
-from core import db
+from core import db, formatting
 from core.auth import require_auth, resolve_mode
 from core.conference_scraper import ConferenceScraper
 from core.generation import GenerationRun
@@ -191,6 +192,65 @@ def _generation_json(run):
                     'failed_sections': data['failed_sections'],
                 }), 500
             return jsonify(data), 200
+
+
+@app.route('/papers/<paper_id>/format', methods=['POST'])
+@require_auth
+def format_paper(paper_id):
+    """
+    Render a saved paper to LaTeX on the server (the single source of truth).
+
+    Body (optional): {"mode": "IEEE"}; defaults to the paper's formatting_mode.
+    Returns {latex, mode, figures: [{latex_path, file_name, url}], warnings, stats}.
+    Each section's fragment is also stored in paper_sections.latex_content.
+    No docx_url/pdf_url yet: producing those needs a TeX toolchain on the server.
+    """
+    try:
+        uuid.UUID(paper_id)
+    except ValueError:
+        return jsonify({'error': 'NotFound', 'message': 'Paper not found'}), 404
+
+    try:
+        bundle = db.load_paper_bundle(g.user_id, paper_id)
+    except db.PaperNotFound:
+        # Same answer for "missing" and "someone else's": no existence leak.
+        return jsonify({'error': 'NotFound', 'message': 'Paper not found'}), 404
+
+    body = request.get_json(silent=True) or {}
+    mode = str(body.get('mode') or bundle['paper'].get('formatting_mode') or 'IEEE').upper()
+    try:
+        template = formatting.get_template(mode)
+    except formatting.UnsupportedFormat as e:
+        return jsonify({'error': 'FormatNotSupported', 'message': str(e),
+                        'supported': list(formatting.TEMPLATES)}), 501
+    except ValueError as e:
+        return jsonify({'error': 'InvalidRequest', 'message': str(e)}), 400
+
+    rendered = template.render(formatting.PaperBundle(**bundle))
+
+    # Persist per-section LaTeX only where it changed: every change to
+    # latex_content bumps the section's version history.
+    stored = {s['section_key']: s.get('latex_content') for s in bundle['sections']}
+    for key, fragment in rendered.sections.items():
+        if key in stored and stored[key] != fragment:
+            db.update_section_latex(g.user_id, paper_id, key, fragment)
+
+    figures = []
+    for fig in rendered.figures:
+        try:
+            url = db.signed_asset_url(g.user_id, fig['storage_path'])
+        except Exception as e:
+            logger.warning("No signed URL for asset %s: %s", fig['asset_id'], e)
+            url = None
+        figures.append({'latex_path': fig['latex_path'], 'file_name': fig['file_name'], 'url': url})
+
+    return jsonify({
+        'latex': rendered.latex,
+        'mode': mode,
+        'figures': figures,
+        'warnings': rendered.warnings,
+        'stats': rendered.stats,
+    }), 200
 
 
 def _elapsed_ms(start):

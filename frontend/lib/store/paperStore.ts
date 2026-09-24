@@ -16,6 +16,8 @@ interface PaperStore {
 
     // Generated Content
     generatedSections: Partial<GeneratedPaper>;
+    // public.papers row for the generated paper (formatting is done server-side)
+    paperId: string | null;
     formattingMode: FormattingMode;
 
     // UI State
@@ -31,6 +33,7 @@ interface PaperStore {
     setExpansion: (expansion: CachedExpansion | null) => void;
     setQuestionnaireId: (id: string | null) => void;
     setGeneratedSections: (sections: Partial<GeneratedPaper>) => void;
+    setPaperId: (id: string | null) => void;
     setFormattingMode: (mode: FormattingMode) => void;
     setIsGenerating: (isGenerating: boolean) => void;
     setError: (error: string | null) => void;
@@ -52,6 +55,7 @@ const initialState = {
     expansion: null,
     questionnaireId: null,
     generatedSections: {},
+    paperId: null,
     formattingMode: 'IEEE' as FormattingMode,
     isGenerating: false,
     error: null,
@@ -90,6 +94,8 @@ export const usePaperStore = create<PaperStore>()(
 
             setGeneratedSections: (sections) =>
                 set({ generatedSections: sections }),
+
+            setPaperId: (paperId) => set({ paperId }),
 
             setFormattingMode: (mode) => set({ formattingMode: mode }),
 
