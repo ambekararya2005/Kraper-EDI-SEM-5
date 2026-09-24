@@ -172,12 +172,25 @@ def _field(questionnaire, key):
     return str(value).strip()
 
 
-def build_generation_prompt(questionnaire, retrieved_context, section):
+def build_generation_prompt(questionnaire, retrieved_context, section, prior_sections=None):
     """
-    Constructs the prompt for a specific section
+    Constructs the prompt for a specific section.
+
+    prior_sections: optional {heading: text} of already-written sections this
+    one should stay consistent with (stage-2 sections read stage-1 output).
     """
     section_guidelines = get_section_prompt(section)
     q = lambda key: _field(questionnaire, key)
+
+    prior_block = ""
+    if prior_sections:
+        written = "\n\n".join(f"### {heading}\n{text}" for heading, text in prior_sections.items())
+        prior_block = f"""
+EARLIER SECTIONS OF THIS PAPER (already written; stay consistent with them and do not repeat them):
+{written}
+
+---
+"""
 
     results_note = ""
     if is_hypothetical(questionnaire):
@@ -239,7 +252,7 @@ RETRIEVED CONTEXT (Use for background/style/theory):
 {retrieved_context}
 
 ---
-
+{prior_block}
 SECTION GUIDELINES:
 {section_guidelines}
 

@@ -44,7 +44,8 @@ export const paperApi = {
      * Generate a complete research paper - DIRECT Python call
      */
     generatePaper: async (inputs: GenerationRequest): Promise<GenerationResponse> => {
-        const response = await apiClient.post('/generate', inputs);
+        // Legacy JSON response until the workspace consumes the SSE stream.
+        const response = await apiClient.post('/generate?stream=false', inputs);
         // Python returns { paper_sections: {...}, metadata: {...} }
         // Transform to match our frontend expectation
         return {

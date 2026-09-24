@@ -26,9 +26,9 @@ wheels/
 # Environment variables
 .env
 
-# FAISS Index (large files)
-/rag_service/data/faiss_index/*.faiss
-/rag_service/data/faiss_index/*.pkl
+# FAISS index is committed (~14MB, built by rag_service/core/ingest.py).
+# fastembed model cache: downloaded at build time, never committed.
+/rag_service/data/fastembed_cache/
 
 # Node.js
 node_modules/

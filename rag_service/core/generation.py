@@ -1,0 +1,210 @@
+"""
+One paper generation run: expansion, section generation, persistence, usage
+logging and progress events.
+
+The run executes on its own thread and reports through a queue. /generate
+relays the queue as Server-Sent Events (or drains it for ?stream=false), and
+because the run does not depend on the HTTP connection, a client that closes
+the tab mid-stream does not stop it: every section is still generated and saved.
+
+Each section is upserted the moment it completes, so a failure (or a killed
+process) keeps every section finished before it.
+
+Events on the queue, as (name, data):
+  start    {paper_id, total}
+  section  {section_key, heading, status, completed, total, content | error}
+  done     legacy /generate result + {paper_id, status, failed_sections}
+  error    {error, message, paper_id}           (run aborted before finishing)
+"""
+
+import logging
+import queue
+import threading
+import time
+
+from config.sections import SECTION_ORDER, SECTIONS
+from core import db
+from core.input_expansion import expand_questionnaire, is_new_format, merge_for_generation
+from core.rag_pipeline import MAX_WORKERS, build_front_matter, summarize_sources
+
+logger = logging.getLogger(__name__)
+
+TOTAL_SECTIONS = len(SECTIONS)
+TERMINAL_EVENTS = ('done', 'error')
+
+
+def _elapsed_ms(start):
+    return int((time.monotonic() - start) * 1000)
+
+
+class GenerationRun:
+    def __init__(self, pipeline, user_id, paper_id, questionnaire):
+        self.pipeline = pipeline
+        self.user_id = user_id
+        self.paper_id = paper_id
+        self.questionnaire = questionnaire
+        self.model = pipeline.llm_client.model_name
+        self.provider = pipeline.llm_client.provider
+        self.events = queue.Queue()
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+
+    def start(self):
+        threading.Thread(target=self._run, name=f'paper-{self.paper_id[:8]}', daemon=True).start()
+        return self
+
+    def iter_events(self, heartbeat=None):
+        """
+        Yield (name, data) until the run ends. With `heartbeat` seconds set,
+        yields None whenever nothing arrived in that time (for SSE keep-alives).
+        """
+        while True:
+            try:
+                item = self.events.get(timeout=heartbeat)
+            except queue.Empty:
+                yield None
+                continue
+            yield item
+            if item[0] in TERMINAL_EVENTS:
+                return
+
+    # ------------------------------------------------------------------ run
+
+    def _emit(self, name, data):
+        self.events.put((name, data))
+
+    def _log_event(self, section_key, prompt_tokens, completion_tokens, duration_ms, error):
+        db.log_generation_event(
+            self.user_id, self.paper_id, 'full_paper', section_key, self.model, self.provider,
+            prompt_tokens, completion_tokens, duration_ms,
+            error is None, str(error) if error else None,
+        )
+
+    def _expand(self, questionnaire):
+        """New-format answers are expanded once before sections run (one LLM call)."""
+        if not is_new_format(questionnaire):
+            return questionnaire, None
+        expansion = None
+        expanded_fields = questionnaire.get('expanded')
+        if not expanded_fields:
+            started = time.monotonic()
+            try:
+                expansion = expand_questionnaire(questionnaire)
+            except Exception as e:
+                self._log_event('input_expansion', None, None, _elapsed_ms(started), e)
+                raise
+            self._log_event('input_expansion', None, None, _elapsed_ms(started), None)
+            expanded_fields = expansion['fields']
+        return merge_for_generation(questionnaire, expanded_fields), expansion
+
+    def _persist(self, outcome):
+        """Log the call and upsert the section. Returns an error string if saving failed."""
+        section, result = outcome.section, outcome.result
+        prompt_tokens = result.prompt_tokens if result else None
+        completion_tokens = result.completion_tokens if result else None
+        self._prompt_tokens += prompt_tokens or 0
+        self._completion_tokens += completion_tokens or 0
+
+        # Event first: it is best-effort and must survive a failing section write.
+        self._log_event(section.key, prompt_tokens, completion_tokens, outcome.duration_ms, outcome.error)
+
+        tokens_used = None
+        if prompt_tokens is not None or completion_tokens is not None:
+            tokens_used = (prompt_tokens or 0) + (completion_tokens or 0)
+        try:
+            db.upsert_section(
+                self.user_id, self.paper_id, section.key, section.heading, SECTION_ORDER[section.key],
+                content=result.text if result else None,
+                status='generated' if outcome.ok else 'failed',
+                model=self.model, provider=self.provider, tokens_used=tokens_used,
+                generation_error=str(outcome.error) if outcome.error else None,
+            )
+        except Exception as e:
+            # Keep going: the other sections can still be saved.
+            logger.exception("Could not save section %s of paper %s", section.key, self.paper_id)
+            return f'section generated but not saved: {e}'
+        return None
+
+    def _run(self):
+        started = time.monotonic()
+        try:
+            db.upsert_paper_authors(self.user_id, self.paper_id, self.questionnaire.get('authors') or [])
+            db.mark_paper_status(self.user_id, self.paper_id, 'generating')
+            self._emit('start', {'paper_id': self.paper_id, 'total': TOTAL_SECTIONS})
+
+            questionnaire, expansion = self._expand(self.questionnaire)
+
+            outcomes, texts, failed = [], {}, []
+            for outcome in self.pipeline.generate_sections(questionnaire):
+                outcomes.append(outcome)
+                save_error = self._persist(outcome)
+                key = outcome.section.key
+                event = {
+                    'section_key': key,
+                    'heading': outcome.section.heading,
+                    'status': 'generated' if outcome.ok and not save_error else 'failed',
+                    'completed': len(outcomes),
+                    'total': TOTAL_SECTIONS,
+                }
+                if outcome.ok:
+                    texts[key] = outcome.result.text
+                    event['content'] = outcome.result.text
+                if not outcome.ok or save_error:
+                    failed.append(key)
+                    event['error'] = str(outcome.error) if outcome.error else save_error
+                self._emit('section', event)
+
+            retrieved_chunks, sources, section_sources = summarize_sources(outcomes)
+            metadata = {
+                'model': self.model,
+                'model_used': self.model,  # key the current frontend reads
+                'provider': self.provider,
+                'retrieved_chunks': retrieved_chunks,
+                'sources': sources,
+                'section_sources': section_sources,
+                'processing_time_ms': _elapsed_ms(started),
+                'max_workers': MAX_WORKERS,
+                'failed_sections': failed,
+            }
+            db.set_generation_metadata(self.user_id, self.paper_id, metadata)
+
+            status = 'draft' if failed else 'generated'
+            db.mark_paper_status(self.user_id, self.paper_id, status)
+            # Summary row (section_key NULL) is what the full_paper quota counts;
+            # a partial paper is not charged.
+            db.log_generation_event(
+                self.user_id, self.paper_id, 'full_paper', None, self.model, self.provider,
+                self._prompt_tokens, self._completion_tokens, _elapsed_ms(started),
+                not failed, f"{len(failed)} section(s) failed: {', '.join(failed)}" if failed else None,
+            )
+
+            paper_sections = {'Title and Author': build_front_matter(questionnaire)}
+            for section in SECTIONS:
+                if section.key in texts:
+                    paper_sections[section.heading] = texts[section.key]
+            result = {
+                'paper_sections': paper_sections,
+                'metadata': metadata,
+                'paper_id': self.paper_id,
+                'status': status,
+                'failed_sections': failed,
+            }
+            if expansion:
+                # Hand the expansion back so the client can cache it for regeneration.
+                result['expanded'] = expansion
+            logger.info("Paper %s %s in %.1fs (%d/%d sections)", self.paper_id, status,
+                        (time.monotonic() - started), TOTAL_SECTIONS - len(failed), TOTAL_SECTIONS)
+            self._emit('done', result)
+
+        except Exception as e:
+            logger.exception("Generation of paper %s aborted: %s", self.paper_id, e)
+            db.log_generation_event(
+                self.user_id, self.paper_id, 'full_paper', None, self.model, self.provider,
+                self._prompt_tokens, self._completion_tokens, _elapsed_ms(started), False, str(e),
+            )
+            try:
+                # Back to draft so it is not stuck in 'generating'; saved sections stay.
+                db.mark_paper_status(self.user_id, self.paper_id, 'draft')
+            except Exception:
+                logger.exception("Could not reset status of paper %s", self.paper_id)
+            self._emit('error', {'error': 'GenerationError', 'message': str(e), 'paper_id': self.paper_id})

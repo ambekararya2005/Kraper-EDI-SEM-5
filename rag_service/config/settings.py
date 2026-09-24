@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     FAISS_INDEX_PATH: Path = Path('data/faiss_index')
     PDF_DIRECTORY: Path = Path('data/pdfs')
     EMBEDDING_MODEL: str = 'sentence-transformers/all-MiniLM-L6-v2'
+    # Where fastembed keeps the ONNX model. Inside the service dir (not /tmp) so a
+    # copy downloaded at build time survives into the Render runtime.
+    EMBEDDING_CACHE_DIR: Path = Path('data/fastembed_cache')
     TOP_K_RETRIEVAL: int = Field(default=5, ge=1, le=50)
     CHUNK_SIZE: int = Field(default=1000, ge=100)
     CHUNK_OVERLAP: int = Field(default=200, ge=0)
@@ -108,7 +111,7 @@ class Settings(BaseSettings):
             raise ValueError("'*' is not allowed; list the frontend origins explicitly")
         return origins
 
-    @field_validator('FAISS_INDEX_PATH', 'PDF_DIRECTORY')
+    @field_validator('FAISS_INDEX_PATH', 'PDF_DIRECTORY', 'EMBEDDING_CACHE_DIR')
     @classmethod
     def _resolve_against_service_dir(cls, v: Path) -> Path:
         # Relative paths are relative to rag_service/, not the current directory.
