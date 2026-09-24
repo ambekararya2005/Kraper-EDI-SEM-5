@@ -305,6 +305,90 @@ def log_generation_event(user_id, paper_id, kind, section_key, model, provider,
         )
 
 
+# -----------------------------------------------------------------------------
+# public.conferences: a shared catalogue (no user_id; every signed-in user reads
+# the same rows). The one table here that is intentionally not user-filtered;
+# only the service role writes it.
+# -----------------------------------------------------------------------------
+
+CONFERENCE_COLUMNS = ('id,external_id,acronym,name,domain,description,location,starts_on,ends_on,dates_text,'
+                      'submission_deadline,deadline_text,website,impact_factor,h_index,ranking,'
+                      'is_indexed_scopus,source,raw,fetched_at')
+
+
+def upsert_conferences(rows):
+    """
+    Upsert on external_id and refresh fetched_at. raw.queries is merged with
+    what is stored, so a venue found for two topics is listed under both.
+    """
+    if not rows:
+        return
+    ids = [r['external_id'] for r in rows]
+    existing = {
+        r['external_id']: r
+        for r in _db().table('conferences').select('external_id,raw,website,description')
+        .in_('external_id', ids).execute().data or []
+    }
+    now = datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        old = existing.get(row['external_id']) or {}
+        old_raw = old.get('raw') or {}
+        row['raw']['queries'] = sorted(set(old_raw.get('queries') or []) | set(row['raw'].get('queries') or []))
+        # A refresh fetches event pages / descriptions for a capped subset; keep
+        # what an earlier refresh found rather than blanking it.
+        if not row.get('website') and old.get('website'):
+            row['website'] = old['website']
+        if not row.get('description') and old.get('description'):
+            row['description'] = old['description']
+            row['raw']['description_source'] = old_raw.get('description_source', 'llm')
+        if 'domain_fit' not in row['raw'] and old_raw.get('domain_fit'):
+            row['raw']['domain_fit'] = old_raw['domain_fit']
+        row['fetched_at'] = now
+    _db().table('conferences').upsert(rows, on_conflict='external_id').execute()
+
+
+def untag_conferences(query, keep_external_ids):
+    """
+    A refresh is the current truth for `query`: rows it no longer returns
+    (withdrawn CFPs, duplicates) lose that query tag. Rows other topics still
+    reference stay in the catalogue.
+    """
+    rows = _db().table('conferences').select('external_id,raw').contains('raw', {'queries': [query]}).execute().data or []
+    for row in rows:
+        if row['external_id'] in keep_external_ids:
+            continue
+        raw = row.get('raw') or {}
+        raw['queries'] = [q for q in raw.get('queries') or [] if q != query]
+        _db().table('conferences').update({'raw': raw}).eq('external_id', row['external_id']).execute()
+
+
+def list_conferences(query, today):
+    """
+    Venues found for `query` whose deadline (and conference) has not passed,
+    soonest deadline first, unknown deadlines last.
+    """
+    day = today.isoformat()
+    return (
+        _db().table('conferences').select(CONFERENCE_COLUMNS)
+        .contains('raw', {'queries': [query]})
+        .or_(f'submission_deadline.gte.{day},submission_deadline.is.null')
+        .or_(f'ends_on.gte.{day},ends_on.is.null')
+        .order('submission_deadline', desc=False, nullsfirst=False)
+        .order('name')
+        .execute().data or []
+    )
+
+
+def conferences_fetched_at(query):
+    """When `query` was last refreshed (newest fetched_at among its rows), or None."""
+    res = (
+        _db().table('conferences').select('fetched_at')
+        .contains('raw', {'queries': [query]})
+        .order('fetched_at', desc=True).limit(1).execute()
+    )
+    return datetime.fromisoformat(res.data[0]['fetched_at']) if res.data else None
+
+
 def check_quota(user_id, kind) -> bool:
     """
     True if user_id may start another `kind` generation this calendar month (UTC).

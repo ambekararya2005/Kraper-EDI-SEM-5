@@ -1,471 +1,498 @@
-import requests
-from bs4 import BeautifulSoup
-import urllib.parse
-from datetime import datetime
-import re
-import random
-import time
-import logging
-import json
+"""
+Conference finder: real sources only.
 
-from config.settings import settings
+Every date, deadline, location and acronym comes from a source that published
+it. Nothing is generated or estimated: an unknown field is stored as NULL and
+the UI says "unknown". If every source fails the result is empty, with a
+per-source status explaining why.
+
+Sources, in order:
+  a. OpenAlex /sources (type:conference) - real venue metadata (name, acronym,
+     homepage, h-index). No dates. Needs OPENALEX_API_KEY in practice: the
+     no-key budget is shared per IP (see core/citations.py).
+  b. WikiCFP - calls for papers with dates, location and submission deadline,
+     plus the organisers' link from each event page. The topic's category page
+     (CFPs the organisers tagged with it) is used first; full-text search, which
+     matches any CFP that mentions the words, only when the category is empty.
+     Markup changes or a failed fetch count as zero results.
+  c. DBLP venue search - venue names and acronyms. dblp.org currently puts its
+     API behind an anti-bot (Anubis) proof-of-work page; that is detected and
+     reported as "blocked", never worked around.
+
+Rows are merged on a normalised acronym (year and punctuation stripped), so the
+same venue from two sources becomes one row: a WikiCFP edition picks up the
+OpenAlex/DBLP series metadata. Past submission deadlines, finished conferences,
+journals, and (with an embedder) venues whose name is unrelated to the topic
+are dropped.
+
+The only LLM use is describe(): a one-sentence scope description and a
+domain-fit note. It cannot set any other field, and text mentioning a date,
+number, ranking or index is discarded.
+"""
+
+import json
+import logging
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
+from typing import Optional
+
+import httpx
+from bs4 import BeautifulSoup
+
+from core.citations import Unavailable, get_json
+from core.llm_client import get_llm_client
+from core.throttle import Throttle
 
 logger = logging.getLogger(__name__)
 
-class ConferenceScraper:
+WIKICFP = 'http://www.wikicfp.com'
+WIKICFP_SEARCH = f'{WIKICFP}/cfp/servlet/tool.search'
+WIKICFP_CATEGORY = f'{WIKICFP}/cfp/call'
+DBLP_VENUES = 'https://dblp.org/search/venue/api'
+OPENALEX_SOURCES = 'https://api.openalex.org/sources'
+
+WIKICFP_PAGES = 3            # 20 events per page
+# Organisers' links come from one extra page per event. WikiCFP resets
+# connections when crawled hard, so this is capped, short-timeout, time-boxed,
+# and abandoned after consecutive failures (the link is then just unknown).
+WIKICFP_DETAIL_LIMIT = 12
+WIKICFP_DETAIL_TIMEOUT = 5.0
+WIKICFP_DETAIL_BUDGET = 20.0     # seconds for all event pages together
+VENUE_LIMIT = 15             # OpenAlex / DBLP venues kept per query
+DESCRIBE_LIMIT = 20
+# Cosine similarity (MiniLM) of venue name to topic. Measured for "computer
+# vision" on WikiCFP: vision / image processing / pattern recognition venues
+# 0.35-0.62; robotics, general CS, networking, sports tech 0.06-0.34.
+MIN_VENUE_SIMILARITY = 0.35
+_JOURNAL = re.compile(r'\bjournal\b', re.I)
+
+_USER_AGENT = 'Kraper-RAG/1.0 (academic conference finder)'
+_throttles = {'www.wikicfp.com': Throttle(1.0), 'dblp.org': Throttle(1.0)}   # polite crawling
+
+
+# =============================================================================
+# Row model
+# =============================================================================
+
+@dataclass
+class Venue:
+    key: str                              # normalised acronym, the merge key
+    external_id: str
+    name: str
+    acronym: Optional[str] = None
+    location: Optional[str] = None
+    starts_on: Optional[date] = None
+    ends_on: Optional[date] = None
+    dates_text: Optional[str] = None
+    submission_deadline: Optional[date] = None
+    deadline_text: Optional[str] = None
+    website: Optional[str] = None
+    h_index: Optional[int] = None
+    description: Optional[str] = None
+    sources: dict = field(default_factory=dict)   # source -> {"url": ..., "id": ...}
+    notes: dict = field(default_factory=dict)     # e.g. domain_fit (LLM, subjective)
+
+    def expired(self, today):
+        if self.submission_deadline and self.submission_deadline < today:
+            return True
+        if self.ends_on and self.ends_on < today:
+            return True
+        return bool(not self.submission_deadline and not self.ends_on and self.starts_on and self.starts_on < today)
+
+
+@dataclass
+class SourceStatus:
+    status: str                     # ok | empty | failed | blocked | unavailable
+    count: int = 0
+    detail: Optional[str] = None
+
+
+def normalize_acronym(text):
+    """'CVPR 2027' / 'IEEE-CVPR'26' / 'cvpr' -> 'cvpr'."""
+    text = re.sub(r"(?:19|20)\d{2}|'\d{2}\b", ' ', text or '')
+    text = re.sub(r'\b\d+(st|nd|rd|th)\b', ' ', text, flags=re.I)
+    return re.sub(r'[^a-z0-9]+', '', text.lower())
+
+
+def normalize_query(domain):
+    return ' '.join((domain or '').lower().split())
+
+
+# =============================================================================
+# HTTP
+# =============================================================================
+
+_client = None
+
+
+def _http():
+    global _client
+    if _client is None:
+        _client = httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), follow_redirects=True,
+                               headers={'User-Agent': _USER_AGENT})
+    return _client
+
+
+def _get(url, params=None, timeout=None):
+    host = httpx.URL(url).host
+    if host in _throttles:
+        _throttles[host].wait()
+    return _http().get(url, params=params, **({'timeout': timeout} if timeout else {}))
+
+
+# =============================================================================
+# a. OpenAlex
+# =============================================================================
+
+def search_openalex(query):
+    try:
+        data = get_json(OPENALEX_SOURCES, {
+            'search': query, 'filter': 'type:conference', 'per_page': VENUE_LIMIT,
+            'select': 'id,display_name,abbreviated_title,alternate_titles,homepage_url,summary_stats',
+        })
+    except Unavailable as e:
+        return [], SourceStatus('unavailable', detail=f'{e} (set OPENALEX_API_KEY)')
+    except Exception as e:
+        return [], SourceStatus('failed', detail=str(e))
+
+    venues = []
+    for s in (data or {}).get('results', []):
+        acronym = s.get('abbreviated_title') or next(
+            (t for t in s.get('alternate_titles') or [] if re.fullmatch(r'[A-Z][A-Za-z0-9&-]{1,15}', t)), None)
+        short_id = s['id'].rsplit('/', 1)[-1]
+        venues.append(Venue(
+            key=normalize_acronym(acronym) or normalize_acronym(s['display_name']),
+            external_id=f'openalex:{short_id}',
+            name=s['display_name'],
+            acronym=acronym,
+            website=s.get('homepage_url'),
+            h_index=(s.get('summary_stats') or {}).get('h_index'),
+            sources={'openalex': {'id': short_id, 'url': s['id']}},
+        ))
+    return venues, SourceStatus('ok' if venues else 'empty', len(venues))
+
+
+# =============================================================================
+# b. WikiCFP
+# =============================================================================
+
+_DATE = re.compile(r'([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2}),\s+(\d{4})')
+
+
+def _parse_date(text):
+    m = _DATE.search(text or '')
+    if not m:
+        return None
+    try:
+        return datetime.strptime(f'{m.group(1)} {m.group(2)} {m.group(3)}', '%b %d %Y').date()
+    except ValueError:
+        return None
+
+
+def _clean(text):
+    text = re.sub(r'\s+', ' ', text or '').strip()
+    return None if not text or text.upper() in ('N/A', 'TBD', 'TBA') else text
+
+
+def parse_wikicfp_search(html):
     """
-    Robust Web Scraper for Academic Conferences with LLM Enrichment.
-    Source: WikiCFP
-    Enrichment: FastRouter (Llama-3)
+    Events from a WikiCFP search page. Each event is a <tr> whose first cell
+    (rowspan=2) links to event.showcfp?eventid=N, followed by a <tr> with
+    When / Where / Deadline. Anything that does not fit that shape is skipped.
     """
+    soup = BeautifulSoup(html, 'html.parser')
+    events = {}
+    for row in soup.find_all('tr'):
+        cells = row.find_all('td', recursive=False)
+        if len(cells) < 2 or cells[0].get('rowspan') != '2':
+            continue
+        link = cells[0].find('a', href=re.compile(r'event\.showcfp\?eventid=\d+'))
+        detail = row.find_next_sibling('tr')
+        detail_cells = detail.find_all('td', recursive=False) if detail else []
+        if not link or len(detail_cells) < 3:
+            continue
+        event_id = re.search(r'eventid=(\d+)', link['href']).group(1)
+        name = _clean(cells[1].get_text(' '))
+        acronym = _clean(link.get_text(' '))
+        if not name or not acronym or event_id in events:
+            continue
 
-    BASE_URL = "http://www.wikicfp.com/cfp/servlet/tool.search"
+        when = _clean(detail_cells[0].get_text(' '))
+        deadline_text = _clean(detail_cells[2].get_text(' '))
+        starts, ends = None, None
+        if when:
+            parts = re.split(r'\s+-\s+', when)
+            starts = _parse_date(parts[0])
+            ends = _parse_date(parts[-1]) if len(parts) > 1 else starts
+        events[event_id] = Venue(
+            key=normalize_acronym(acronym),
+            external_id=f'wikicfp:{event_id}',
+            name=name,
+            acronym=acronym,
+            location=_clean(detail_cells[1].get_text(' ')),
+            starts_on=starts,
+            ends_on=ends,
+            dates_text=when,
+            # The first date is the paper deadline; "(...)" is the abstract deadline.
+            submission_deadline=_parse_date(deadline_text),
+            deadline_text=deadline_text,
+            sources={'wikicfp': {'id': event_id,
+                                 'url': f'{WIKICFP}/cfp/servlet/event.showcfp?eventid={event_id}'}},
+        )
+    return list(events.values())
 
-    def get_conferences(self, domain, year=None):
-        """
-        Scrape conferences for a specific domain (Multi-page).
-        """
-        if not year:
-            year = datetime.now().year
 
-        query = domain
-        logger.info(f"Scraping conferences for: {query}")
-        
-        all_events = []
-        
-        # 1. WikiCFP Scrape
+def organiser_link(event_url):
+    """The 'Link:' the organisers posted on the WikiCFP event page, if any. Raises on fetch failure."""
+    soup = BeautifulSoup(_get(event_url, timeout=WIKICFP_DETAIL_TIMEOUT).text, 'html.parser')
+    label = soup.find(string=re.compile(r'^\s*Link:\s*$'))
+    anchor = label.find_next('a', href=True) if label else None
+    href = anchor['href'] if anchor else None
+    return href if href and href.startswith(('http://', 'https://')) and 'wikicfp.com' not in href else None
+
+
+def _wikicfp_pages(url, params_for_page, errors):
+    events = {}
+    for page in range(WIKICFP_PAGES):
         try:
-            for page in range(1, 4):
-                logger.info(f"Fetching page {page}...")
-                events = self._scrape_page(query, page)
-                if not events: break
-                all_events.extend(events)
-                time.sleep(0.5)
-
-            if not all_events:
-                logger.warning("No direct results. Checking Categories...")
-                # Note: `soup` is not available here unless we save it from _scrape_page.
-                # Simplified: Just skip category fallback if direct search fails, 
-                # relying on OpenAlex/LLM instead.
-                pass 
+            response = _get(url, params_for_page(page))
+            response.raise_for_status()
+            found = parse_wikicfp_search(response.text)
         except Exception as e:
-            logger.warning(f"WikiCFP Scrape Error: {e}")
+            errors.append(f'{url} page {page + 1}: {e}')
+            break
+        new = [v for v in found if v.external_id not in events]
+        events.update((v.external_id, v) for v in new)
+        if len(found) < 20 or not new:
+            break
+    return list(events.values())
 
-        # 2. OpenAlex Scrape
+
+def search_wikicfp(query):
+    """Category page first; full-text search only if the category has nothing."""
+    errors = []
+    venues = _wikicfp_pages(WIKICFP_CATEGORY, lambda p: {'conference': query, 'page': p + 1}, errors)
+    how = 'category'
+    if not venues:
+        venues = _wikicfp_pages(WIKICFP_SEARCH, lambda p: {'q': query, 'year': 'f', 'skip': p * 20}, errors)
+        how = 'full-text search'
+    for venue in venues:
+        venue.sources['wikicfp']['via'] = how
+    if not venues:
+        return [], SourceStatus('failed' if errors else 'empty', detail='; '.join(errors) or None)
+    return venues, SourceStatus('ok', len(venues), f'via {how}' + (f"; {'; '.join(errors)}" if errors else ''))
+
+
+def add_organiser_links(venues):
+    """Organisers' link from the WikiCFP event page, for the soonest-deadline rows being kept."""
+    started, failures = time.monotonic(), 0
+    for venue in [v for v in venues if 'wikicfp' in v.sources and not v.website][:WIKICFP_DETAIL_LIMIT]:
+        if failures >= 2 or time.monotonic() - started > WIKICFP_DETAIL_BUDGET:
+            logger.info("Stopped fetching WikiCFP event pages (failures=%d)", failures)
+            break
         try:
-            logger.info("Querying OpenAlex for Venues...")
-            openalex_events = self._scrape_openalex(domain)
-            if openalex_events:
-                logger.info(f"OpenAlex found {len(openalex_events)} venues. Estimating dates via LLM...")
-                openalex_events = self._enrich_with_llm(openalex_events, domain, mode="dates")
-                
-                existing_names = {e['name'].lower() for e in all_events}
-                for oe in openalex_events:
-                     if oe['name'].lower() not in existing_names:
-                         all_events.append(oe)
+            venue.website = organiser_link(venue.sources['wikicfp']['url'])
+            failures = 0
         except Exception as e:
-            logger.warning(f"OpenAlex Failed: {e}")
-
-        # 3. LLM Generation Fallback
-        if len(all_events) < 5:
-            logger.warning(f"Result count low ({len(all_events)}). Activating Generative AI & Fallbacks...")
-            try:
-                llm_events = self._generate_conferences_via_llm(domain)
-                existing_acronyms = {e['acronym'].lower() for e in all_events}
-                for le in llm_events:
-                    if le['acronym'].lower() not in existing_acronyms:
-                        all_events.append(le)
-                
-                # If STILL low, use hardcoded fallback
-                if len(all_events) < 3:
-                     fallback_events = self._get_fallback_conferences(domain)
-                     all_events.extend(fallback_events)
-                     
-            except Exception as e:
-                 logger.warning(f"Generative Fallback Failed: {e}")
-                 # Emergency fallback
-                 all_events.extend(self._get_fallback_conferences(domain))
-
-        logger.info(f"Found {len(all_events)} total conferences via Multi-Source.")
-        
-        # Final Enrichment
-        events_to_enrich = [e for e in all_events if e.get('impact_factor') is None]
-        if events_to_enrich:
-             self._enrich_with_llm(events_to_enrich, domain, mode="metadata")
-
-        # Deduplication
-        unique_events = {}
-        for e in all_events:
-            key = e['name'].lower().strip()
-            if key not in unique_events:
-                unique_events[key] = e
-        
-        return list(unique_events.values())
+            failures += 1
+            logger.info("WikiCFP event page %s: %s", venue.sources['wikicfp']['url'], e)
 
 
-    def _scrape_openalex(self, domain):
-        """
-        Query OpenAlex Venues API.
-        Returns list of dicts with 'name', 'website', 'id'.
-        """
-        url = f"https://api.openalex.org/venues?filter=display_name.search:{domain}&per-page=15"
-        try:
-            resp = requests.get(url, timeout=5)
-            if resp.status_code == 200:
-                data = resp.json()
-                results = []
-                for item in data.get('results', []):
-                    # We need to format them like our events
-                    # We don't have dates yet, LLM will fill them.
-                    name = item.get('display_name', 'Unknown')
-                    # Create fake acronym from caps?
-                    acronym = "".join([c for c in name if c.isupper()])
-                    if len(acronym) < 3: acronym =name[:4].upper()
-                    
-                    results.append({
-                        "id": item.get('id', str(random.randint(10000,99999))),
-                        "acronym": acronym,
-                        "name": name,
-                        "dates": "TBD 2026", # Placeholder
-                        "location": "TBD",
-                        "deadline": "TBD",
-                        "website": item.get('homepage_url', '') or item.get('url', ''),
-                        # Mark for date enrichment
-                        "needs_dates": True
-                    })
-                return results
-        except Exception as e:
-            logger.warning(f"OpenAlex Error: {e}")
-        return []
+# =============================================================================
+# c. DBLP
+# =============================================================================
+
+def search_dblp(query):
+    try:
+        response = _get(DBLP_VENUES, {'q': query, 'format': 'json', 'h': 30})
+    except Exception as e:
+        return [], SourceStatus('failed', detail=str(e))
+    if 'json' not in response.headers.get('content-type', ''):
+        blocked = "not a bot" in response.text[:2000].lower()
+        return [], SourceStatus('blocked' if blocked else 'failed',
+                                detail='dblp.org answered with an anti-bot challenge page' if blocked
+                                else f'HTTP {response.status_code}, non-JSON response')
+    try:
+        hits = response.json()['result']['hits'].get('hit', [])
+    except (ValueError, KeyError) as e:
+        return [], SourceStatus('failed', detail=f'unexpected JSON: {e}')
+
+    venues = []
+    for hit in hits:
+        info = hit.get('info') or {}
+        if 'conference' not in (info.get('type') or '').lower() or not info.get('venue'):
+            continue
+        acronym = info.get('acronym')
+        venues.append(Venue(
+            key=normalize_acronym(acronym) or normalize_acronym(info['venue']),
+            external_id=f"dblp:{normalize_acronym(acronym) or hit.get('@id')}",
+            name=info['venue'],
+            acronym=acronym,
+            sources={'dblp': {'id': hit.get('@id'), 'url': info.get('url')}},
+        ))
+        if len(venues) >= VENUE_LIMIT:
+            break
+    return venues, SourceStatus('ok' if venues else 'empty', len(venues))
 
 
+# =============================================================================
+# Merge, filter, describe
+# =============================================================================
+
+def _absorb(target, series):
+    """Copy series-level facts onto an edition; never overwrite what the edition has."""
+    target.h_index = target.h_index or series.h_index
+    target.website = target.website or series.website
+    target.description = target.description or series.description
+    for name, ref in series.sources.items():
+        target.sources.setdefault(name, ref)
 
 
-
-    def _generate_conferences_via_llm(self, domain):
-        """
-        Asks Llama-3 to generate a list of real/plausible conferences for the domain.
-        Used when direct scraping fails.
-        """
-        api_key = settings.llm_api_key
-        if not api_key: return []
-        
-        current_year = datetime.now().year
-        next_year = current_year + 1
-
-        prompt = f"""
-        You are a comprehensive academic conference database.
-        The user is searching for conferences in the field of: '{domain}'.
-        
-        Scraping sources returned no direct hits. 
-        Please generate a list of 8-12 REAL, MAJOR conferences that cover '{domain}' occurring in {current_year}-{next_year}.
-        If exact dates aren't confirmed, estimate them based on historical patterns.
-        
-        Return strictly valid JSON.
-        Format:
-        [
-            {{
-                "acronym": "CONF-202X",
-                "name": "Full Conference Name",
-                "dates": "Month DD - Month DD, YYYY",
-                "location": "City, Country",
-                "deadline": "Month DD, YYYY",
-                "impact_factor": 5.5,
-                "index": "IEEE/Scopus/WebOfScience",
-                "website": "https://example.com"
-            }}
-        ]
-        """
-
-        try:
-            payload = {
-                "model": settings.MODEL_NAME,
-                "messages": [
-                    {"role": "system", "content": "You are a valid JSON generator. Do not output markdown fences or text. Just JSON."},
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.3 # Low temp for factual accuracy
-            }
-            
-            response = requests.post(
-                f"{settings.llm_base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=20
-            )
-
-            if response.status_code == 200:
-                content = response.json()['choices'][0]['message']['content']
-                # Clean markdown
-                content = re.sub(r'```json\s*', '', content)
-                content = re.sub(r'```', '', content)
-                content = content.strip()
-                
-                start = content.find('[')
-                end = content.rfind(']') + 1
-                if start != -1 and end != -1:
-                    json_str = content[start:end]
-                    data = json.loads(json_str)
-                    
-                    # Add IDs
-                    for item in data:
-                        item['id'] = str(random.randint(50000, 99999))
-                        # Validate keys
-                        if 'impact_factor' not in item: item['impact_factor'] = 2.0
-                        if 'index' not in item: item['index'] = "Scopus"
-                    
-                    return data
-            return []
-        except Exception as e:
-            logger.error(f"LLM Generation Error: {e}")
-            return []
-
-
-    def _scrape_page(self, query, page_num):
-        # WikiCFP search URL construction
-        skip = (page_num - 1) * 20
-        params = {
-            "q": query,
-            "year": "a", # Search ALL years to find Categories/Past confs if future ones are missing from index
-            "skip": skip
-        }
-        # Construct full URL with params for the helper
-        query_string = urllib.parse.urlencode(params)
-        full_url = f"{self.BASE_URL}?{query_string}"
-        return self._scrape_url(full_url)
-
-    def _scrape_url(self, url):
-        try:
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-            }
-            response = requests.get(url, headers=headers, timeout=10)
-            if response.status_code != 200: return []
-
-            soup = BeautifulSoup(response.content, 'html.parser')
-            events = []
-            all_rows = soup.find_all('tr')
-            
-            skip_next = False
-            for i, row in enumerate(all_rows):
-                if skip_next:
-                    skip_next = False
-                    continue
-                
-                cols = row.find_all('td')
-                if not cols: continue
-                
-                first_col = cols[0]
-                if first_col.has_attr("rowspan") and first_col["rowspan"] == "2":
-                    link_tag = first_col.find('a')
-                    if not link_tag: continue
-                    
-                    acronym = link_tag.get_text().strip()
-                    url_suffix = link_tag['href']
-                    
-                    if len(cols) < 2: continue
-                    full_name = cols[1].get_text().strip()
-                    
-                    if i + 1 >= len(all_rows): break
-                    next_row = all_rows[i+1]
-                    next_cols = next_row.find_all('td')
-                    
-                    if len(next_cols) < 3: continue
-                    dates = next_cols[0].get_text().strip()
-                    location = next_cols[1].get_text().strip()
-                    deadline = next_cols[2].get_text().strip()
-
-                    # Filter for future dates if we scraped "All" years
-                    # Simple heuristic: Check for years 2025, 2026, 2027...
-                    current_year = datetime.now().year
-                    if not any(str(y) in dates for y in range(current_year, current_year + 5)):
-                        continue
-                    
-                    events.append({
-                        "id": url_suffix.split('eventid=')[-1].split('&')[0] if 'eventid=' in url_suffix else str(random.randint(10000,99999)),
-                        "acronym": acronym,
-                        "name": full_name,
-                        "dates": dates,
-                        "location": location,
-                        "deadline": deadline,
-                        "website": f"http://www.wikicfp.com{url_suffix}"
-                    })
-                    skip_next = True
-            
-            return events
-
-        except Exception as e:
-            logger.error(f"Scraping Error for {url}: {e}")
-            return []
-
-
-    def _enrich_with_llm(self, events, domain, mode="metadata"):
-        """
-        Uses FastRouter (Llama-3) to enrich data.
-        mode="metadata": Guesses impact factor and index.
-        mode="dates": Guesses 2025/2026 dates and location (for OpenAlex results).
-        """
-        api_key = settings.llm_api_key
-        if not api_key:
-            return events
-
-        # Prepare Prompt
-        event_names = [f"- {e['name']} (Acronym: {e['acronym']})" for e in events]
-        event_list_str = "\n".join(event_names)
-        
-        system_msg = "You are an academic expert JSON generator."
-        
-        if mode == "dates":
-            prompt = f"""
-            For the following real academic venues in '{domain}', estimate the NEXT likely conference/event details for 2025 or 2026 based on their historical recurring schedule.
-            
-            Input:
-            {event_list_str}
-            
-            Return JSON mapping 'Acronym' (or Name if no Acronym) to details.
-            Format:
-            {{
-                "ACRONYM": {{ 
-                    "dates": "June 15-20, 2026", 
-                    "location": "Paris, France", 
-                    "deadline": "Jan 10, 2026" 
-                }}
-            }}
-            """
+def merge(editions, series_lists):
+    series = {}
+    for venue in (v for lst in series_lists for v in lst):
+        if venue.key in series:
+            _absorb(series[venue.key], venue)
         else:
-            prompt = f"""
-            For these conferences in '{domain}', estimate Impact Factor (0-20) and Indexing (IEEE, Scopus, etc).
-            Input:
-            {event_list_str}
-            Format:
-            {{ "ACRONYM": {{ "impact": 5.2, "index": "IEEE" }} }}
-            """
+            series[venue.key] = venue
 
-        try:
-            payload = {
-                "model": settings.MODEL_NAME,
-                "messages": [
-                    {"role": "system", "content": system_msg},
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.2
-            }
-            
-            response = requests.post(
-                f"{settings.llm_base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=25
-            )
-            
-            if response.status_code == 200:
-                content = response.json()['choices'][0]['message']['content']
-                # Clean code blocks
-                content = re.sub(r'```json\s*', '', content)
-                content = re.sub(r'```', '', content)
-                content = content.strip()
-                
-                # Extract JSON
-                start = content.find('{')
-                end = content.rfind('}') + 1
-                if start != -1 and end != -1:
-                    data = json.loads(content[start:end])
-                    
-                    for e in events:
-                        # Try matching by Acronym first, then Name
-                        keys_to_try = [e['acronym'], e['name'], e['name'].split(':')[0]]
-                        matched_data = None
-                        for k in keys_to_try:
-                            if k in data:
-                                matched_data = data[k]
-                                break
-                        
-                        if matched_data:
-                            if mode == "dates":
-                                e['dates'] = matched_data.get('dates', e['dates'])
-                                e['location'] = matched_data.get('location', e['location'])
-                                e['deadline'] = matched_data.get('deadline', e['deadline'])
-                            else:
-                                e['impact_factor'] = matched_data.get('impact', 2.0)
-                                e['index'] = matched_data.get('index', 'Scopus')
-                        else:
-                            # Default if not found in LLM response
-                            if mode == "metadata":
-                                if 'impact_factor' not in e: e['impact_factor'] = 2.0
-                                if 'index' not in e: e['index'] = 'Scopus'
-                                
-        except Exception as e:
-            logger.warning(f"LLM Enrichment ({mode}) Failed: {e}")
-        
-        return events
+    unique = {}
+    for edition in editions:      # the same CFP posted twice under two event ids
+        unique.setdefault((edition.key, edition.submission_deadline, edition.starts_on), edition)
+    editions = list(unique.values())
+
+    rows, used = [], set()
+    for edition in editions:
+        match = series.get(edition.key)
+        if match:
+            _absorb(edition, match)
+            used.add(edition.key)
+        rows.append(edition)
+    rows.extend(v for k, v in series.items() if k not in used)
+    return rows
 
 
-    def _get_fallback_conferences(self, domain):
-        """
-        Hardcoded high-quality fallbacks if scraping fails.
-        """
-        logger.warning("Using Fallback Conference List")
-        return [
-            {
-                "id": "conf_cvpr_2026",
-                "acronym": "CVPR 2026",
-                "name": "IEEE/CVF Conference on Computer Vision and Pattern Recognition",
-                "dates": "June 14-20, 2026",
-                "location": "TBD",
-                "deadline": "November 2025",
-                "impact_factor": 45.17,
-                "index": "IEEE/CVF",
-                "website": "https://cvpr.thecvf.com/"
-            },
-            {
-                "id": "conf_neurips_2025",
-                "acronym": "NeurIPS 2025",
-                "name": "Conference on Neural Information Processing Systems",
-                "dates": "December 2025",
-                "location": "San Diego, USA (Est.)",
-                "deadline": "May 2025",
-                "impact_factor": 38.2,
-                "index": "NeurIPS",
-                "website": "https://neurips.cc/"
-            },
-            {
-                "id": "conf_icml_2026",
-                "acronym": "ICML 2026",
-                "name": "International Conference on Machine Learning",
-                "dates": "July 2026",
-                "location": "Vienna, Austria",
-                "deadline": "January 2026",
-                "impact_factor": 32.5,
-                "index": "ICML",
-                "website": "https://icml.cc/"
-            },
-            {
-                "id": "conf_aaai_2026",
-                "acronym": "AAAI 2026",
-                "name": "AAAI Conference on Artificial Intelligence",
-                "dates": "February 2026",
-                "location": "Vancouver, Canada",
-                "deadline": "August 2025",
-                "impact_factor": 18.5,
-                "index": "AAAI",
-                "website": "https://aaai.org/"
-            },
-            {
-                "id": "conf_iclr_2026",
-                "acronym": "ICLR 2026",
-                "name": "International Conference on Learning Representations",
-                "dates": "May 2026",
-                "location": "Singapore",
-                "deadline": "October 2025",
-                "impact_factor": 25.4,
-                "index": "ICLR",
-                "website": "https://iclr.cc/"
-            }
-        ]
+# Years, ordinals, percentages, month names and ranking/indexing claims: facts
+# the model would be inventing. ("3D vision" is fine; "since 1983" is not.)
+_FACTUAL = re.compile(r'\b\d{4}\b|\b\d+(st|nd|rd|th)\b|\d%|'
+                      r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|impact|rank|core a|'
+                      r'index|scopus|h-index|deadline|held in|located', re.I)
 
-# Simple Test
-if __name__ == "__main__":
-    scraper = ConferenceScraper()
-    from config.log import configure_logging
-    configure_logging()
-    logger.info("%s", scraper.get_conferences("Artificial Intelligence"))
+
+def describe(venues, domain):
+    """
+    One-sentence scope description + domain-fit note per venue, via the LLM.
+    Only these two subjective fields are ever read from its output, and any
+    text that states a date, number, ranking or place is thrown away.
+    """
+    todo = [v for v in venues if not v.description][:DESCRIBE_LIMIT]
+    if not todo:
+        return
+    listing = '\n'.join(f'{i}. {v.name}' + (f' ({v.acronym})' if v.acronym else '') for i, v in enumerate(todo))
+    prompt = (
+        f'For each academic venue below, write a neutral one-sentence description of its research scope, '
+        f'and a short note on how well it fits the field "{domain}".\n'
+        'Use only what the venue name itself implies. Do NOT mention dates, years, deadlines, locations, '
+        'numbers, rankings, impact factors or indexing.\n'
+        'Return only JSON: {"0": {"description": "...", "domain_fit": "..."}, ...}\n\n' + listing
+    )
+    try:
+        text = get_llm_client().complete('You write neutral, non-specific one-line venue summaries. JSON only.',
+                                         prompt, max_tokens=1200, temperature=0.2).text
+        data = json.loads(text[text.find('{'):text.rfind('}') + 1])
+    except Exception as e:
+        logger.warning("Venue descriptions skipped: %s", e)
+        return
+    for i, venue in enumerate(todo):
+        item = data.get(str(i)) or {}
+        for key in ('description', 'domain_fit'):
+            value = re.sub(r'\s+', ' ', str(item.get(key) or '')).strip()[:240]
+            if value and not _FACTUAL.search(value):
+                if key == 'description':
+                    venue.description = value
+                else:
+                    venue.notes['domain_fit'] = value
+
+
+# =============================================================================
+# Entry point
+# =============================================================================
+
+@dataclass
+class RefreshResult:
+    status: str                    # ok | partial | unavailable
+    venues: list
+    sources: dict                  # source -> SourceStatus
+    dropped_expired: int = 0
+    dropped_journals: int = 0
+    dropped_off_topic: int = 0
+
+
+def find_conferences(domain, today=None, relevance=None, with_descriptions=True):
+    """
+    Query every source, merge, drop expired / journal / off-topic venues, sort
+    by deadline. relevance(query, texts) -> cosine similarities (the RAG
+    pipeline's embedder); without it no topic filter is applied.
+    """
+    query = normalize_query(domain)
+    today = today or date.today()
+
+    openalex, s_openalex = search_openalex(query)
+    wikicfp, s_wikicfp = search_wikicfp(query)
+    dblp, s_dblp = search_dblp(query)
+    sources = {'openalex': s_openalex, 'wikicfp': s_wikicfp, 'dblp': s_dblp}
+    for name, s in sources.items():
+        logger.info("Conference source %s for %r: %s (%d)%s", name, query, s.status, s.count,
+                    f' - {s.detail}' if s.detail else '')
+
+    venues = merge(wikicfp, [openalex, dblp])
+    live = [v for v in venues if not v.expired(today)]
+    expired = len(venues) - len(live)
+    conferences = [v for v in live if not _JOURNAL.search(v.name)]
+    journals = len(live) - len(conferences)
+    if relevance and conferences:
+        similarity = relevance(query, [v.name for v in conferences])
+        kept = [v for v, s in zip(conferences, similarity) if s >= MIN_VENUE_SIMILARITY]
+    else:
+        kept = conferences
+    off_topic = len(conferences) - len(kept)
+    kept.sort(key=lambda v: (v.submission_deadline is None, v.submission_deadline or date.max, v.name))
+
+    working = [s for s in sources.values() if s.status in ('ok', 'empty')]
+    status = 'unavailable' if not working else ('ok' if len(working) == len(sources) else 'partial')
+    add_organiser_links(kept)
+    if kept and with_descriptions:
+        describe(kept, domain)
+    return RefreshResult(status, kept, {k: asdict(v) for k, v in sources.items()}, expired, journals, off_topic)
+
+
+def to_row(venue, domain, query):
+    """public.conferences columns. `source` lists every source that contributed."""
+    return {
+        'external_id': venue.external_id,
+        'acronym': venue.acronym,
+        'name': venue.name,
+        'domain': domain,
+        'description': venue.description,
+        'location': venue.location,
+        'starts_on': venue.starts_on.isoformat() if venue.starts_on else None,
+        'ends_on': venue.ends_on.isoformat() if venue.ends_on else None,
+        'dates_text': venue.dates_text,
+        'submission_deadline': venue.submission_deadline.isoformat() if venue.submission_deadline else None,
+        'deadline_text': venue.deadline_text,
+        'website': venue.website,
+        'h_index': venue.h_index,
+        'impact_factor': None,        # no source publishes it; never estimated
+        'ranking': None,
+        'is_indexed_scopus': None,
+        'source': '+'.join(venue.sources),
+        'raw': {
+            'sources': venue.sources,
+            'queries': [query],
+            'merge_key': venue.key,
+            **({'domain_fit': venue.notes['domain_fit']} if venue.notes.get('domain_fit') else {}),
+            **({'description_source': 'llm'} if venue.description else {}),
+        },
+    }

@@ -176,6 +176,10 @@ def _get_json(url, params=None):
     return _cached(('GET', url, json.dumps(params or {}, sort_keys=True)), fetch)
 
 
+# Shared with core/conference_scraper.py (same throttles, retry, cache, key and breaker).
+get_json = _get_json
+
+
 def doi_resolves(doi):
     """(True, note) if doi.org knows the DOI (it redirects to the landing page)."""
     def fetch():

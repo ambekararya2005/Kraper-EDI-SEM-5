@@ -15,6 +15,7 @@ import logging
 import sys
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from config.log import configure_logging
 
@@ -28,7 +29,7 @@ from flask_cors import CORS
 from config.settings import settings
 from core import db, formatting
 from core.auth import require_auth, resolve_mode
-from core.conference_scraper import ConferenceScraper
+from core import conference_scraper
 from core.generation import GenerationRun
 from core.input_expansion import expand_questionnaire
 from core.rag_pipeline import get_rag_pipeline
@@ -54,10 +55,6 @@ try:
 except Exception:
     logger.exception("Failed to initialize RAG pipeline")
     sys.exit(1)
-
-# Initialize Scraper
-scraper = ConferenceScraper()
-
 
 @app.route('/health', methods=['GET'])
 def health_check():
@@ -257,43 +254,68 @@ def _elapsed_ms(start):
     return int((time.monotonic() - start) * 1000)
 
 
+CONFERENCE_CACHE_TTL = timedelta(hours=24)
+CONFERENCE_MIN_REFRESH = timedelta(minutes=10)     # floor for a forced refresh
+
+
 @app.route('/conferences', methods=['POST'])
 @require_auth
 def get_conferences():
     """
-    Get conferences for a domain. Requires a Supabase access token.
-    Accepts: { domain: "keywords" }
+    Cache refresh + read for the conference finder. Requires a Supabase token.
+    Body: {"domain": "computer vision", "refresh": false}
+
+    The frontend reads public.conferences directly from Supabase; it calls this
+    only when a topic has no rows or they are stale. Real sources only
+    (core/conference_scraper.py); if none can be reached the answer is an empty
+    list with status "unavailable" and the per-source reasons.
     """
+    body = request.get_json(silent=True) or {}
+    domain = str(body.get('domain') or '').strip()
+    query = conference_scraper.normalize_query(domain)
+    if not query:
+        return jsonify({'status': 'error', 'message': 'Missing domain'}), 400
+
+    now = datetime.now(timezone.utc)
+    last = db.conferences_fetched_at(query)
+    age = now - last if last else None
+    stale = age is None or age > CONFERENCE_CACHE_TTL
+    forced = bool(body.get('refresh')) and (age is None or age > CONFERENCE_MIN_REFRESH)
+    if not (stale or forced):
+        rows = db.list_conferences(query, now.date())
+        return jsonify({'status': 'cached', 'refreshed': False, 'fetched_at': last.isoformat(),
+                        'count': len(rows), 'data': rows}), 200
+
     started = time.monotonic()
     try:
-        data = request.get_json(silent=True) or {}
-        domain = data.get('domain', 'General')
-
-        # Scrape (may call the LLM several times; logged as one event per request)
-        try:
-            results = scraper.get_conferences(domain)
-        except Exception as e:
-            db.log_generation_event(
-                g.user_id, None, 'conference_search', None, settings.MODEL_NAME, settings.LLM_PROVIDER,
-                None, None, _elapsed_ms(started), False, str(e),
-            )
-            raise
-        db.log_generation_event(
-            g.user_id, None, 'conference_search', None, settings.MODEL_NAME, settings.LLM_PROVIDER,
-            None, None, _elapsed_ms(started), True, None,
-        )
-
-        return jsonify({
-            "status": "success",
-            "count": len(results),
-            "data": results
-        }), 200
+        result = conference_scraper.find_conferences(domain, today=now.date(), relevance=rag_pipeline.relevance)
     except Exception as e:
-        logger.exception("Error in /conferences: %s", e)
+        logger.exception("Conference refresh for %r failed", query)
+        db.log_generation_event(g.user_id, None, 'conference_search', None, None, None,
+                                None, None, _elapsed_ms(started), False, str(e))
+        return jsonify({'status': 'error', 'message': 'Conference refresh failed', 'data': []}), 500
+
+    db.log_generation_event(g.user_id, None, 'conference_search', None, None, None,
+                            None, None, _elapsed_ms(started), result.status != 'unavailable',
+                            None if result.status != 'unavailable' else 'all conference sources failed')
+
+    if result.status == 'unavailable':
         return jsonify({
-            "status": "error",
-            "message": str(e)
-        }), 500
+            'status': 'unavailable',
+            'message': 'No conference source could be reached. Nothing is shown rather than guessed.',
+            'sources': result.sources, 'count': 0, 'data': [],
+        }), 503
+
+    rows_out = [conference_scraper.to_row(v, domain, query) for v in result.venues]
+    db.upsert_conferences(rows_out)
+    db.untag_conferences(query, {r['external_id'] for r in rows_out})
+    rows = db.list_conferences(query, now.date())
+    return jsonify({
+        'status': result.status, 'refreshed': True, 'sources': result.sources,
+        'dropped': {'expired': result.dropped_expired, 'journals': result.dropped_journals,
+                    'off_topic': result.dropped_off_topic},
+        'count': len(rows), 'data': rows,
+    }), 200
 
 
 if __name__ == '__main__':
