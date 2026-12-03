@@ -9,8 +9,12 @@ services:
     plan: free
     rootDir: rag_service
     # The FAISS index is committed (data/faiss_index). The build only pre-downloads
-    # the embedding model into data/fastembed_cache so cold starts skip it.
-    buildCommand: pip install -r requirements.txt && python core/embeddings.py
+    # the embedding model and the plagiarism paraphrase model (~80MB) into
+    # data/fastembed_cache so cold starts skip them. If the free plan's 512MB
+    # runs out, set PLAGIARISM_CROSS_ENCODER=none to drop the paraphrase model.
+    # build-index then builds the similarity checker's sentence index from
+    # data/pdfs into data/plagiarism_index (not committed; minutes on CPU).
+    buildCommand: pip install -r requirements.txt && python core/embeddings.py && python core/plagiarism.py download && python core/plagiarism.py build-index
     # gthread: /generate streams for tens of seconds; the default sync worker
     # would block every other request meanwhile and kill it at 30s.
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --worker-class gthread --workers 1 --threads 8 --timeout 120

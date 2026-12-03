@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 # Mirrors the enum types in supabase/migrations/20260923000100_init_types_and_helpers.sql
 PAPER_STATUSES = {'draft', 'generating', 'generated', 'editing', 'submitted', 'published', 'archived'}
 SECTION_STATUSES = {'pending', 'generating', 'generated', 'edited', 'failed'}
-GENERATION_KINDS = {'full_paper', 'section', 'conference_search', 'idea_analysis', 'reference_lookup'}
+GENERATION_KINDS = {'full_paper', 'section', 'conference_search', 'idea_analysis', 'reference_lookup',
+                    'plagiarism_check'}
 REFERENCE_SOURCES = {'faiss_corpus', 'openalex', 'crossref', 'semantic_scholar', 'manual', 'llm_generated'}
 
 # plan_limits column per metered kind; other kinds are unmetered (as in can_generate).
@@ -196,6 +197,42 @@ def load_paper_bundle(user_id, paper_id):
         'assets': rows('paper_assets', 'id,section_id,storage_path,file_name,mime_type,label,caption,display_order,created_at',
                        'display_order'),
     }
+
+
+def generation_metadata(user_id, paper_id):
+    """papers.generation_metadata for the user's paper ({} if unset)."""
+    _require_user_id(user_id)
+    res = (
+        _db().table('papers').select('generation_metadata')
+        .eq('id', paper_id).eq('user_id', user_id).limit(1).execute()
+    )
+    if not res.data:
+        raise PaperNotFound(paper_id)
+    return res.data[0].get('generation_metadata') or {}
+
+
+def insert_plagiarism_report(user_id, paper_id, report):
+    """Append one originality report; history is kept, the newest is what GET returns."""
+    _require_paper(user_id, paper_id)
+    summary = report['summary']
+    # Ownership verified above; plagiarism_reports has no user_id column.
+    _db().table('plagiarism_reports').insert({
+        'paper_id': paper_id,
+        'similarity': summary['similarity'],
+        'flagged': summary['flagged'],
+        'checker_version': report['checker_version'],
+        'report': report,
+    }).execute()
+
+
+def latest_plagiarism_report(user_id, paper_id):
+    """The newest report for the user's paper, or None."""
+    _require_paper(user_id, paper_id)
+    res = (
+        _db().table('plagiarism_reports').select('report')
+        .eq('paper_id', paper_id).order('created_at', desc=True).limit(1).execute()
+    )
+    return res.data[0]['report'] if res.data else None
 
 
 def update_section_latex(user_id, paper_id, section_key, latex):
