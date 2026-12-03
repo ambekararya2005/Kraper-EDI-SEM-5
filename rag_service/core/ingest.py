@@ -13,6 +13,9 @@ Titles come from data/pdfs/titles.json (hand-checked against each PDF's first
 page), falling back to the PDF's /Title metadata when it looks like a real
 title. Add an entry to titles.json whenever a PDF is added to the corpus.
 
+It also writes fingerprints.npz, the plagiarism checker's verbatim index over
+the same chunks (core/plagiarism.py).
+
 The built index (~14MB) is committed and shipped as-is, not built at deploy.
 Re-run and commit data/faiss_index/ whenever the PDFs, titles.json, the
 embedding model or the chunk settings change:
@@ -41,6 +44,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from config.settings import settings
 from core.embeddings import get_embeddings
+from core.plagiarism import save_fingerprints
 
 logger = logging.getLogger("ingest")
 
@@ -197,8 +201,9 @@ def main():
     try:
         documents = load_pdfs(PDF_DIR)
         chunks = chunk_documents(documents, CHUNK_SIZE, CHUNK_OVERLAP)
-        create_faiss_index(chunks, FAISS_INDEX_PATH)
-        meta = write_index_meta(FAISS_INDEX_PATH, len({d.metadata['source'] for d in documents}), chunks)
+        vectorstore = create_faiss_index(chunks, FAISS_INDEX_PATH)
+        save_fingerprints(vectorstore, FAISS_INDEX_PATH)
+        meta =write_index_meta(FAISS_INDEX_PATH, len({d.metadata['source'] for d in documents}), chunks)
 
         logger.info(
             "Ingestion complete in %.0fs: %d PDFs, %d pages, %d chunks, index at %s",

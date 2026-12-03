@@ -29,6 +29,10 @@ wheels/
 # FAISS index is committed (~14MB, built by rag_service/core/ingest.py).
 # fastembed model cache: downloaded at build time, never committed.
 /rag_service/data/fastembed_cache/
+# Similarity-check sentence index: built at deploy time by
+# `python core/plagiarism.py build-index`, never committed.
+/rag_service/data/plagiarism_index/
+/rag_service/data/plagiarism_index.tmp/
 
 # Node.js
 node_modules/

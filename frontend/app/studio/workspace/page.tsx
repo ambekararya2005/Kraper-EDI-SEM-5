@@ -9,7 +9,8 @@ import { Textarea } from '@/components/ui/textarea';
 import type { CachedExpansion, ExpandedFields } from '@/lib/types';
 import { answersHash, formAnswers, EXPANDED_FIELD_GROUPS } from '@/lib/studio/questionnaire';
 import { loadCachedExpansion, saveQuestionnaire } from '@/lib/studio/expansionCache';
-import { Sparkles, Download, FileText, ChevronLeft, LogOut, Code, Eye, Terminal, RefreshCw } from 'lucide-react';
+import { Sparkles, Download, FileText, ChevronLeft, LogOut, Code, Eye, Terminal, RefreshCw, ShieldCheck } from 'lucide-react';
+import OriginalityReport from '@/components/studio/OriginalityReport';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import pdfMake from "pdfmake/build/pdfmake";
@@ -59,7 +60,7 @@ export default function WorkspacePage() {
         return Object.keys(generatedSections).find(k => k.toLowerCase().trim() === search.toLowerCase().trim());
     };
 
-    const [activeTab, setActiveTab] = useState<'preview' | 'latex'>('preview');
+    const [activeTab, setActiveTab] = useState<'preview' | 'latex' | 'originality'>('preview');
     const [generationProgress, setGenerationProgress] = useState(0);
     const [editorContent, setEditorContent] = useState('');
 
@@ -427,6 +428,13 @@ export default function WorkspacePage() {
                                     <Code className="w-3.5 h-3.5" />
                                     LaTeX source
                                 </button>
+                                <button
+                                    onClick={() => setActiveTab('originality')}
+                                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center gap-2 ${activeTab === 'originality' ? 'bg-white/10 text-white shadow-sm' : 'text-gray-400 hover:text-white'}`}
+                                >
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    Originality
+                                </button>
                             </div>
 
                             <div className="flex items-center gap-2">
@@ -548,6 +556,8 @@ export default function WorkspacePage() {
                                         <p className="text-sm text-dust">Analyzing {Object.keys(inputs).length} data points...</p>
                                     </div>
                                 </div>
+                            ) : activeTab === 'originality' ? (
+                                Object.keys(generatedSections).length > 0 ? <OriginalityReport key={paperId ?? 'none'} paperId={paperId} /> : null
                             ) : activeTab === 'preview' ? (
                                 <div id="paper-preview" className="max-w-[210mm] mx-auto bg-white text-black shadow-2xl p-[20mm] min-h-[297mm] transition-transform origin-top duration-300">
                                     {/* Paper Render IEEE Style */}
