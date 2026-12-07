@@ -9,7 +9,6 @@ import logging
 from dataclasses import dataclass
 from typing import Optional
 
-import httpx
 import openai
 from openai import OpenAI
 from tenacity import before_sleep_log, retry, retry_if_exception, stop_after_attempt, wait_exponential
@@ -20,7 +19,8 @@ from core.throttle import Throttle
 logger = logging.getLogger(__name__)
 
 LLM_ATTEMPTS = 3
-LLM_TIMEOUT = httpx.Timeout(90.0, connect=10.0)
+# openai.Timeout, not httpx.Timeout: the SDK's own HTTP client rejects the latter.
+LLM_TIMEOUT = openai.Timeout(90.0, connect=10.0)
 
 # FastRouter rejects requests that START at the same instant with HTTP 400
 # "Operation not allowed" (measured: 4 simultaneous starts -> 4/24 rejected;

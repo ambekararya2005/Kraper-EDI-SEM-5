@@ -96,6 +96,73 @@ export interface FormatResponse {
     warnings: string[];
 }
 
+// POST/GET /papers/<id>/plagiarism (rag_service/core/plagiarism.py).
+export type MatchType = 'verbatim' | 'paraphrase';
+export type MatchVerdict = 'uncited_copy' | 'needs_quotes' | 'uncited_paraphrase' | 'cited_paraphrase' | 'quoted';
+
+export interface PlagiarismMatch {
+    type: MatchType;
+    verdict: MatchVerdict;
+    start: number;          // character offsets into the section's `content`
+    end: number;
+    words: number;
+    source_id: string;
+    page: number | null;
+    source_text: string;
+    similarity: number | null;  // paraphrase only: meaning similarity (cosine)
+    lexical: number | null;     // paraphrase only: share of content words shared with the source
+    paraphrase_score: number | null;  // paraphrase only: cross-encoder probability (null if it did not run)
+}
+
+export interface PlagiarismSection {
+    section_key: string;
+    heading: string;
+    content: string;
+    words: number;
+    similarity: number;     // percentages, 0-100
+    verbatim: number;
+    paraphrase: number;
+    flagged: number;
+    shingle_overlap: Record<string, number>;
+    matches: PlagiarismMatch[];
+}
+
+export interface PlagiarismSource {
+    id: string;
+    kind: 'corpus' | 'literature';
+    title: string;
+    file: string | null;
+    doi: string | null;
+    pages: number[];
+    words: number;
+    matches: number;
+    shingle_overlap: number;
+}
+
+export interface PlagiarismReport {
+    checker_version: string;
+    checked_at: string;
+    duration_ms: number;
+    thresholds: { shingle_words: number; winnow_window: number; min_span_words: number;         paraphrase_similarity: number; paraphrase_lexical: number;
+        cross_encoder: string | null; cross_encoder_threshold: number;
+    };
+    summary: {
+        words: number;
+        similarity: number;
+        verbatim: number;
+        paraphrase: number;
+        flagged: number;
+        sections_checked: number;
+        verdicts: Partial<Record<MatchVerdict, number>>;
+        corpus_chunks: number;
+        literature_checked: number;
+    };
+    sources: PlagiarismSource[];
+    sections: PlagiarismSection[];
+    skipped: { section_key: string; heading: string | null; reason: string }[];
+    notes: string[];
+}
+
 export type FormattingMode = 'IEEE' | 'Springer';
 
 export interface PaperState {

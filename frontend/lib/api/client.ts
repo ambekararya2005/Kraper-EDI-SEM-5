@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { QuestionnaireInputs, GenerationResponse, ExpandedFields, ExpansionResult, FormatResponse } from '@/lib/types';
+import type { QuestionnaireInputs, GenerationResponse, ExpandedFields, ExpansionResult, FormatResponse, PlagiarismReport } from '@/lib/types';
 import type { FormAnswers } from '@/lib/studio/questionnaire';
 import { createClient } from '@/lib/supabase/client';
 
@@ -65,6 +65,28 @@ export const paperApi = {
     formatPaper: async (paperId: string, mode?: string): Promise<FormatResponse> => {
         const response = await apiClient.post(`/papers/${paperId}/format`, mode ? { mode } : {});
         return response.data;
+    },
+
+    /**
+     * Run the originality check on the saved paper (verbatim fingerprints,
+     * span alignment, paraphrase). The report is stored server-side too.
+     */
+    checkPlagiarism: async (paperId: string): Promise<PlagiarismReport> => {
+        const response = await apiClient.post(`/papers/${paperId}/plagiarism`, {});
+        return response.data;
+    },
+
+    /**
+     * The newest stored originality report, or null if none was run yet.
+     */
+    latestPlagiarismReport: async (paperId: string): Promise<PlagiarismReport | null> => {
+        try {
+            const response = await apiClient.get(`/papers/${paperId}/plagiarism`);
+            return response.data;
+        } catch (err) {
+            if (axios.isAxiosError(err) && err.response?.status === 404) return null;
+            throw err;
+        }
     },
 
     /**

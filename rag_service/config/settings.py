@@ -74,6 +74,20 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = Field(default=1000, ge=100)
     CHUNK_OVERLAP: int = Field(default=200, ge=0)
 
+    # --- Plagiarism check ---
+    # Paraphrase cross-encoder (ONNX via fastembed, CPU) that double-checks the
+    # closest source sentences. 'none' turns it off: the check then relies on
+    # embedding similarity + shared key terms only. See core/plagiarism.py.
+    PLAGIARISM_CROSS_ENCODER: str = 'cross-encoder/quora-distilroberta-base'
+    PLAGIARISM_CROSS_ENCODER_FILE: str = 'onnx/model_quint8_avx2.onnx'
+
+    # --- Similarity check (sentence index, core/corpus_index.py) ---
+    # Built by `python core/plagiarism.py build-index`; not committed.
+    PLAGIARISM_INDEX_PATH: Path = Path('data/plagiarism_index')
+    # A 6-gram found in this many distinct PDFs or more is a common phrase and
+    # is ignored by the exact layer.
+    PLAGIARISM_COMMON_DF: int = Field(default=5, ge=2)
+
     # --- HTTP ---
     CORS_ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = [
         'http://localhost:3001',
@@ -120,7 +134,7 @@ class Settings(BaseSettings):
             raise ValueError("'*' is not allowed; list the frontend origins explicitly")
         return origins
 
-    @field_validator('FAISS_INDEX_PATH', 'PDF_DIRECTORY', 'EMBEDDING_CACHE_DIR')
+    @field_validator('FAISS_INDEX_PATH', 'PDF_DIRECTORY', 'EMBEDDING_CACHE_DIR', 'PLAGIARISM_INDEX_PATH')
     @classmethod
     def _resolve_against_service_dir(cls, v: Path) -> Path:
         # Relative paths are relative to rag_service/, not the current directory.

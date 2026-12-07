@@ -5,6 +5,7 @@ Exposes endpoints for:
 - Health check (/health, and /health/rag for retrieval)
 - Full Paper Generation (Server-Sent Events, or JSON with ?stream=false)
 - Conference search
+- Originality (plagiarism) check of a saved paper
 - Project recommendations (blueprint in recommendations_api.py)
 
 Called directly by the Next.js frontend.
@@ -27,7 +28,7 @@ from flask import Flask, Response, g, request, jsonify
 from flask_cors import CORS
 
 from config.settings import settings
-from core import db, formatting
+from core import db, formatting, plagiarism
 from core.auth import require_auth, resolve_mode
 from core import conference_scraper
 from core.generation import GenerationRun
@@ -252,6 +253,73 @@ def format_paper(paper_id):
 
 def _elapsed_ms(start):
     return int((time.monotonic() - start) * 1000)
+
+
+def _valid_paper_id(paper_id):
+    try:
+        uuid.UUID(paper_id)
+        return True
+    except ValueError:
+        return False
+
+
+@app.route('/papers/<paper_id>/plagiarism', methods=['POST'])
+@require_auth
+def check_plagiarism(paper_id):
+    """
+    Run the originality check on the saved paper (core/plagiarism.py) and store
+    the report. Checks what is saved in paper_sections, so edits saved since
+    generation are what gets checked. Returns the report.
+    """
+    if not _valid_paper_id(paper_id):
+        return jsonify({'error': 'NotFound', 'message': 'Paper not found'}), 404
+    try:
+        bundle = db.load_paper_bundle(g.user_id, paper_id)
+        metadata = db.generation_metadata(g.user_id, paper_id)
+    except db.PaperNotFound:
+        return jsonify({'error': 'NotFound', 'message': 'Paper not found'}), 404
+
+    if not any((s.get('content') or '').strip() for s in bundle['sections']):
+        return jsonify({'error': 'NothingToCheck', 'message': 'This paper has no generated text yet.'}), 400
+
+    started = time.monotonic()
+    try:
+        report = plagiarism.get_checker(rag_pipeline).check(
+            bundle['sections'], bundle['references'], metadata.get('literature') or [])
+    except Exception as e:
+        logger.exception("Plagiarism check of paper %s failed", paper_id)
+        db.log_generation_event(g.user_id, paper_id, 'plagiarism_check', None, None, None,
+                                None, None, _elapsed_ms(started), False, str(e))
+        return jsonify({'error': 'CheckFailed', 'message': 'The originality check failed.'}), 500
+
+    db.log_generation_event(g.user_id, paper_id, 'plagiarism_check', None, None, None,
+                            None, None, _elapsed_ms(started), True, None)
+    try:
+        db.insert_plagiarism_report(g.user_id, paper_id, report)
+    except Exception as e:
+        # The report is still returned; it just won't be there after a reload.
+        logger.warning("Could not save plagiarism report for paper %s: %s", paper_id, e)
+        report['notes'].append('This report could not be saved and will not be shown after a reload.')
+    logger.info("Paper %s originality: %s", paper_id, report['summary'])
+    return jsonify(report), 200
+
+
+@app.route('/papers/<paper_id>/plagiarism', methods=['GET'])
+@require_auth
+def latest_plagiarism(paper_id):
+    """The newest stored originality report, or 404 if the paper was never checked."""
+    if not _valid_paper_id(paper_id):
+        return jsonify({'error': 'NotFound', 'message': 'Paper not found'}), 404
+    try:
+        report = db.latest_plagiarism_report(g.user_id, paper_id)
+    except db.PaperNotFound:
+        return jsonify({'error': 'NotFound', 'message': 'Paper not found'}), 404
+    except Exception as e:
+        logger.warning("Could not read plagiarism report for paper %s: %s", paper_id, e)
+        report = None
+    if report is None:
+        return jsonify({'error': 'NoReport', 'message': 'No originality check has been run yet.'}), 404
+    return jsonify(report), 200
 
 
 CONFERENCE_CACHE_TTL = timedelta(hours=24)

@@ -241,6 +241,12 @@ class GenerationRun:
                 'max_workers': MAX_WORKERS,
                 'failed_sections': failed,
                 'citations': citation_stats,
+                # What the model was shown besides the corpus, so the plagiarism
+                # checker can compare the text against these abstracts too.
+                'literature': [
+                    {'title': w.title, 'doi': w.doi, 'abstract': w.abstract}
+                    for w in (registry.sources[n].work for n in registry.literature)
+                ],
             }
             db.set_generation_metadata(self.user_id, self.paper_id, metadata)
 
